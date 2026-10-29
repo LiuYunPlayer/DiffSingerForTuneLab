@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
+using TuneLab.Foundation;
 using TuneLab.SDK;
 
 namespace DiffSingerForTuneLab;
@@ -11,8 +12,9 @@ namespace DiffSingerForTuneLab;
 //   引导 / 主体归属做成结构化双列表（见 PhonemeLayout / SynthesizedSyllable）——IsLeading 携带该分类（引导 = 核前前置辅音），
 //   由 phonemizer 的分组（自由 note）或宿主钉死双列表（钉死 note）定，供会话 Render 还原输出双列表 + BodyOffset。
 //   MixSymbols：逐槽音素混合目标符号（钉死音素的 per-phoneme 属性，已解析；索引 = 槽行 = 号-1；元素 "" 或数组 null = 不混）；
-//   比例由 part 级逐槽包络曲线逐帧给（见会话）。
-public readonly record struct PhonemeSpan(string Symbol, double StartTime, double EndTime, int NoteIndex, bool IsVowel, bool IsLeading, string[]? MixSymbols = null);
+//   比例由 part 级逐槽包络曲线逐帧给（见会话）；MixEnvelopes（同索引）非 null 的槽改由该音素内包络给（PhonemeMixEnvelope）。
+public readonly record struct PhonemeSpan(string Symbol, double StartTime, double EndTime, int NoteIndex, bool IsVowel, bool IsLeading,
+    string[]? MixSymbols = null, EnvelopePoint[]?[]? MixEnvelopes = null);
 
 // DiffSinger phonemizer：歌词 → 音素时间线。G2P / 分组 / dur 预测忠实移植 OpenUtau DiffSingerBasePhonemizer：
 //   · 短语首加前导 SP 组 + 500ms padding（给首辅音留空间），尾加哨兵；
@@ -153,6 +155,7 @@ public static class DiffSingerPhonemizer
         var layoutNoteIndex = new List<int>();          // layoutNotes[ln] → snapshot note 下标
         var layoutLeadCut = new List<int>();            // 引导 / 主体分界（引导 = 前 leadCut 个）：定位与输出双列表同用
         var layoutMix = new List<string[][]>();   // 逐 layoutNote：每音素一个 string[mixSlots]（槽行→已解析目标，"" 不混）；非钉死/无槽为 null
+        var layoutEnv = new List<EnvelopePoint[]?[][]>(); // 同形：每音素一个 EnvelopePoint[]?[mixSlots]（槽行→音素内包络，null = 跟随曲线）
         for (int i = 0; i < notes.Count; i++)
         {
             int count = noteSymbolCount[i];
@@ -162,6 +165,7 @@ public static class DiffSingerPhonemizer
             bool isPinned = pinned[i];
             var items = new SynthesizedPhoneme[count];
             var mix = new string[count][];   // mix[k] = 音素 k 的逐槽目标(string[mixSlots])；非钉死/无槽保持 null = 不混
+            var env = new EnvelopePoint[]?[count][];
             for (int k = 0; k < count; k++)
             {
                 string sym = flatSymbols[baseFlat + k];
@@ -175,12 +179,16 @@ public static class DiffSingerPhonemizer
                 if (usePin && mixSlots > 0)
                 {
                     var slots = new string[mixSlots];
+                    var envs = new EnvelopePoint[]?[mixSlots];
                     for (int s = 1; s <= mixSlots; s++)
                     {
-                        var raw = ph[k].Properties.GetString(DiffSingerDeclarations.SlotKey(DiffSingerDeclarations.KeyMixPhoneme, s), string.Empty);
+                        // 生效的一槽：新数组键有值用它，否则 1.0 平铺键转换（见 PhonemeMixLayers）。
+                        var layer = PhonemeMixLayers.Effective(ph[k].Properties, s) ?? MixLayer.Empty;
+                        envs[s - 1] = layer.Points;
+                        var raw = layer.Target;
                         if (string.IsNullOrEmpty(raw)) { slots[s - 1] = string.Empty; continue; }
                         // 混合目标语言：显式选择 > 跟随本音素语言（per-phoneme language 属性）> note 语言。
-                        var mixLang = ph[k].Properties.GetString(DiffSingerDeclarations.SlotKey(DiffSingerDeclarations.KeyMixLanguage, s), string.Empty);
+                        var mixLang = layer.Language;
                         if (string.IsNullOrEmpty(mixLang))
                             mixLang = ph[k].Properties.GetString(DiffSingerDeclarations.KeyLanguage, string.Empty);
                         if (string.IsNullOrEmpty(mixLang))
@@ -188,6 +196,7 @@ public static class DiffSingerPhonemizer
                         slots[s - 1] = ResolveMixSymbol(dur, raw, mixLang);
                     }
                     mix[k] = slots;
+                    env[k] = envs;
                 }
             }
             // 引导 / 主体分界（结合线）+ BodyOffset（结合线相对 note 头的有符号偏移，喂 Resolve 的 nominal）：
@@ -206,6 +215,7 @@ public static class DiffSingerPhonemizer
             layoutNoteIndex.Add(i);
             layoutLeadCut.Add(leadCut);
             layoutMix.Add(mix);
+            layoutEnv.Add(env);
         }
 
         var resolved = PhonemeLayout.Resolve(layoutNotes);
@@ -222,7 +232,7 @@ public static class DiffSingerPhonemizer
             {
                 var it = k < leadCut ? layoutNote.LeadingPhonemes[k] : layoutNote.BodyPhonemes[k - leadCut];
                 result.Add(new PhonemeSpan(it.Symbol, times[k].Start, times[k].End, noteIndex, dur.IsVowel(it.Symbol), k < leadCut,
-                    layoutMix[ln][k]));
+                    layoutMix[ln][k], layoutEnv[ln][k]));
             }
         }
         return result;

@@ -22,6 +22,8 @@
     <Compile Include="..\..\DiffSingerCurveInput.cs" />
     <Compile Include="..\..\DiffSingerVarianceCurve.cs" />
     <Compile Include="..\..\VoicingDomainCodec.cs" />
+    <Compile Include="..\..\PhonemeMixEnvelopeCurve.cs" />
+    <Compile Include="..\..\SampledCurve.cs" />
   </ItemGroup>
 
 </Project>

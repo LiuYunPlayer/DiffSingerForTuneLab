@@ -314,7 +314,7 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         }
 
         // —— 音素混合（帧级包络，N 槽）→ tokens_b [S,nTokens]（各槽目标音素流）+ blend [S,nFrames]（各槽逐帧比例）——
-        //   槽 k(1..N) → 张量行 r=k-1；tokens_b[r]=base 换该槽目标；blend[r,f]=phoneme_mix:k 逐帧采样，逐帧归一 Σ≤1（凸）。
+        //   槽 k(1..N) → 张量行 r=k-1；tokens_b[r]=base 换该槽目标；blend[r,f]=phoneme_mix:k 逐帧采样（设了音素内包络的音素改用包络），逐帧归一 Σ≤1（凸）。
         //   N=0 时喂 1 行 no-op(base + 全 0)满足模型必需输入。blendRows 归一后与 pitch/variance 共用（同帧时间线）。
         //   非目标 token 的 tokens_b=base ⇒ 该帧混合无效（无须逐 token 置 0）。老库无 tokens_b/blend 时 HasInput gating 静默跳过。
         int mixRows = Math.Max(1, mixSlots);
@@ -337,6 +337,17 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
                     var sampled = auto.Evaluator.Evaluate(frameTimes);
                     for (int f = 0; f < nFrames; f++)
                         br[f] = (float)Math.Clamp(double.IsNaN(sampled[f]) ? 0 : sampled[f], 0, 1);
+                }
+                // 音素内包络（per-phoneme 画布，设了的音素）：在该音素的帧内取代曲线；按帧中心在音素内的相对位置采样。
+                //   音素 i = token i+1，帧区间由 durations 累积得出（与 tokens / blend 同一帧布局）。
+                int phoneFrame = durations[0];
+                for (int i = 0; i < phones.Count; i++)
+                {
+                    int len = durations[i + 1];
+                    if (phones[i].MixEnvelopes is { } envs && r < envs.Length && envs[r] is { } env)
+                        for (int f = 0; f < len; f++)
+                            br[phoneFrame + f] = PhonemeMixEnvelopeCurve.Sample(env, (f + 0.5) / len);
+                    phoneFrame += len;
                 }
             }
             mixTokensB[r] = tb;

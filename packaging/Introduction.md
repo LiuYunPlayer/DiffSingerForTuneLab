@@ -122,15 +122,21 @@ identical, and wherever you drew on the *actual* track, that is precisely the va
 | **Expressiveness** | pitch predictor exports `expr` | `1` = the model's own pitch contour, `0` = stick to the written notes. |
 | **Tone shift** | pitch-controllable vocoder | Semitones. The pitch you hear stays put; timbre is taken from another register — "sing this note with the voice of a higher / lower range". |
 | **Pitch / Variance / Timbre seed** | `retake` declared in `tunelab.yaml` (§5) | Which *take*, per frame. `0` = keep the original take; anything you paint = re-roll just those frames. The seed is an identity, not an amount — `0.4` is not "more" than `0.3`, it is a different take. Values live in the project file, so a take survives closing and reopening. |
-| **Speaker mix** | more than one singer exposed | One track per candidate singer, added from the part properties. Per-frame weights are normalized. |
-| **Phoneme mix** | `phoneme_mix` declared (§6) | Frame-level blend towards another phoneme — see §6. |
+| **Speaker mix** | more than one singer exposed | One track per singer picked in the part's **Speaker mix** tags (`mix:<singer>`), in the order of the tags. Per-frame weights are normalized. |
+| **Global phoneme mix** | `phoneme_mix` declared (§6) | Part-wide phoneme mix amount curve, hidden from the tab bar by default — see §6. |
 
 ### 4.3 Part / note / phoneme properties
 
 - **Part**: Model and Version dropdowns (only when the model declares more than one), default Language,
-  the Speaker mix container, and the Phoneme mix slot count.
+  the Speaker mix tags, and the Phoneme mix slot count.
+  - `mix_speakers` value: an ordered array of singer ids, e.g. `["Rin", "Len"]` (ids as listed for this field).
+    Order only sets the order of the mix tracks.
+  - Projects from 1.0 kept their picks in `speaker_mix`, an object keyed by singer (`{"Rin": {}, "Len": {}}`).
+    Those still work: they become the tags' starting value, so an old project opens with the singers it had picked;
+    once you edit the tags, the tags win.
 - **Note**: Language override.
-- **Phoneme**: Language override, plus the mix target of each slot.
+- **Phoneme**: Language override, plus the phoneme mix — one summary row with an edit button per slot; the canvas
+  itself lives in the parameter panel (§6).
 
 ---
 
@@ -196,9 +202,39 @@ Field reference:
 Morphs a sound **between phonemes over time** — e.g. an `a` gliding smoothly to `o` within a note — with timbre, pitch and variance moving together.
 
 1. In the **part properties**, set **"Phoneme mix slots"** to ≥1 (`0` = off).
-2. After one synthesis, each phoneme's property panel shows **"Mix phoneme k"** (target phoneme — type the bare symbol, e.g. `o`) + **"Mix language k"** (multi-language banks only; defaults to following this phoneme's language).
-3. The automation panel gets a **"Phoneme mix k"** curve — draw it to control **when / how much** (`0` = no mix, `1` = fully the target phoneme).
-4. **Multiple slots**: raise the slot count to mix toward several targets at once (independent target + curve per slot); when per-frame slot weights sum above `1` they are auto-normalized, so it won't break up.
+2. After one synthesis, the tab bar of the parameter panel under the piano roll shows **"Phoneme mix k"** (one per slot).
+   Open it and every phoneme gets its own canvas, lined up with the phoneme blocks above:
+   - **Top**: the target phoneme on the left — click it to type the bare symbol (e.g. `o`); empty = this slot doesn't mix.
+     On the right is the language dropdown (multi-language banks only; default follows this phoneme's language) — click to pick.
+     When a phoneme is too narrow for both, the top strip turns into one button that opens a menu for the target and language.
+   - **Bottom**: this phoneme. The curve in between says how far the sound goes from the bottom one toward the top one
+     (`0` = this phoneme, `1` = fully the target).
+   - A short panel drops the bottom strip first, then the top one, leaving just the curve. Without a target the canvas
+     is dimmed (this slot has no effect).
+   - In the side panel each slot is a single row: a summary (e.g. `a → i · 3 points`) and an edit button that jumps to
+     this slot in the parameter panel.
+3. **When / how much** comes from one of two places:
+   - With points on the canvas, the canvas envelope drives the mix inside this phoneme and stretches with the phoneme
+     when it is moved or resized. The curve is smooth (monotone, no overshoot); before the first point and after the
+     last one the value holds, so the first point can go anywhere.
+   - Without points, the **"Global phoneme mix k"** automation curve is followed (`0` = no mix, `1` = fully the target,
+     default `0`). The canvas shows that curve's values for this phoneme as a faint line. The curve is hidden from the
+     tab bar by default, since the per-phoneme canvas usually covers it; to control a whole stretch at once, turn it on
+     from the tab bar's right-click menu (or the "which parameters to show" button at its right end). Curves drawn in
+     1.0 projects still apply, and the menu marks them as having data.
+   Editing works like the pitch anchor tool: double-click an empty spot to add a point (and keep dragging it); while
+   points are selected, hovering previews a new point and a single click drops it; drag points (selected ones move
+   together); drag on empty space to box-select, `Ctrl` to add; right-click to deselect and delete, right-drag to erase
+   a range; `Delete` removes the selected points; `Esc` cancels. Delete all points to go back to following the curve —
+   the target and language stay. (Resetting the field to default clears the target and language as well.)
+4. Value shape (for agents and scripts): per-phoneme property `phoneme_mixes` is an array with one element per slot,
+   each `{"mix": {"target": "o", "language": "zh", "points": [[t, v], ...]}}`; every member is optional (missing =
+   empty / follow). `t` = position within the phoneme (start → end) and `v` = blend amount, both in `[0, 1]`; the
+   value holds before the first point and after the last; a malformed `points` is ignored and the curve is used.
+   The global curve is the part automation track `phoneme_mix:k`.
+   Projects from 1.0 stored the target in `mix_phoneme:k` and the language in `mix_phoneme_lang:k`; those still work
+   and show up as the slot's starting value until the slot is edited.
+5. **Multiple slots**: raise the slot count to mix toward several targets at once (independent target + curve per slot); when per-frame slot weights sum above `1` they are auto-normalized, so it won't break up.
 
 > Sweet spot: transitions **between same-family vowels** (a↔o, e↔i) sound most natural; cross-category (vowel↔consonant) is not guaranteed.
 

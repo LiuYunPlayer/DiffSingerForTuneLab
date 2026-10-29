@@ -64,8 +64,9 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
     public IReadOnlyOrderedMap<PropertyKey, AutomationConfig> GetAutomationConfigs(IVoiceSynthesisPartPropertyContext context)
     {
         var merged = context.Parts.Select(p => p.PartProperties).Merge();
+        var mixSelection = DiffSingerDeclarations.MixSelection(context.Parts.Select(p => p.PartProperties));
         return CommonItems(SelectedContexts(context).Select(pc =>
-            (IReadOnlyOrderedMap<PropertyKey, AutomationConfig>)DiffSingerDeclarations.BuildAutomationConfigs(pc, merged)));
+            (IReadOnlyOrderedMap<PropertyKey, AutomationConfig>)DiffSingerDeclarations.BuildAutomationConfigs(pc, merged, mixSelection)));
     }
 
     public IReadOnlyOrderedMap<PropertyKey, AutomationConfig> GetSynthesizedParameterConfigs(IVoiceSynthesisPartPropertyContext context)
@@ -75,27 +76,70 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
     public ObjectConfig GetPartPropertyConfig(IVoiceSynthesisPartPropertyContext context)
     {
         var merged = context.Parts.Select(p => p.PartProperties).Merge();
-        return ObjectConfig.Create(CommonItems(SelectedContexts(context).Select(pc => DiffSingerDeclarations.BuildPartConfig(pc, merged).Properties)));
+        var mixDefault = DiffSingerDeclarations.LegacyMixDefault(context.Parts.Select(p => p.PartProperties));
+        return ObjectConfig.Create(CommonItems(SelectedContexts(context).Select(pc => DiffSingerDeclarations.BuildPartConfig(pc, merged, mixDefault).Properties)));
     }
 
     public ObjectConfig GetNotePropertyConfig(IVoiceSynthesisNotePropertyContext context)
         => Resolve(context.Part.VoiceId, context.Part.PartProperties) is { } pc ? DiffSingerDeclarations.BuildNoteConfig(pc, context) : EmptyConfig;
 
-    // 音素属性声明（核相对 slot 键控 map，口径 = SDK PhonemeSlots）：本插件 schema 只是 part 形状的函数
-    //（语言覆盖 + N 组音素混合目标，N = part 属性 phoneme_mix_slots），不依赖任一音素/slot 的当前值——
-    //   故所有 slot 授同一份 config，无需按 slot 合并成员值。多语言 / 能力声库才有内容，否则空 map。
+    // 音素属性声明（核相对 slot 键控 map，口径 = SDK PhonemeSlots）：语言覆盖 + 音素混合定长数组（每槽一块画布：
+    //   目标音素 / 语言 / 音素内包络，见 PhonemeMixCanvas），N = part 属性 phoneme_mix_slots。多语言 / 能力声库才有内容，否则空 map。
+    //   画布的值在声明时给（宿主不读回）：逐 slot、逐槽收集各选中音素的生效值（新数组键有值用它，否则 1.0 平铺键转换），
+    //   连同装饰按值捕获进画布工厂，所以有混合槽时每个 slot 现建一份 config（工厂很便宜）。
+    //   每槽画布的默认值 = 1.0 平铺键的转换结果（各音素不一致则为空），这样显示、重置、合成三者同口径（宿主文档 §5.2）。
+    //   单选音符才带音素级装饰（原音素 / 波形 / part 曲线 / 选中记忆的身份键）；多选时一个 slot 对应多个音素，不画这些。
+    //   只捕获取出的值，不留存视图。
     public IReadOnlyMap<int, ObjectConfig> GetPhonemePropertyConfigs(IVoiceSynthesisNotePropertyContext context)
     {
         var map = new Map<int, ObjectConfig>();
         if (Resolve(context.Part.VoiceId, context.Part.PartProperties) is not { } pc)
             return map;
         int slots = DiffSingerDeclarations.HasPhonemeMix(pc) ? DiffSingerDeclarations.MixSlots(context.Part.PartProperties) : 0;
-        var phonemeConfig = DiffSingerDeclarations.BuildPhonemeConfig(pc, slots);
-        if (phonemeConfig.Properties.Count == 0)
+        if (slots == 0 && !DiffSingerDeclarations.HasLanguageChoice(pc))
             return map;
+        IReadOnlyList<(string Id, string Display)>? languages =
+            DiffSingerDeclarations.HasLanguageChoice(pc) ? DiffSingerDeclarations.EffectiveLanguages(pc) : null;
+        bool single = context.Notes.Count == 1;
         foreach (int slot in context.Notes.UnionSlots())
-            map.Add(slot, phonemeConfig);
+        {
+            var members = context.Notes.Select(n => n.PhonemeAt(slot)).OfType<IVoiceSynthesisPhonemeView>().ToList();
+            var properties = members.Select(ph => ph.Properties).ToList();
+            (double Start, double End)? window = null;
+            string? symbol = null, keyPrefix = null;
+            if (single && members.Count == 1)
+            {
+                var note = context.Notes[0];
+                window = (note.StartTime - 1, note.EndTime + 0.5);
+                symbol = members[0].Symbol;
+                keyPrefix = $"{context.Part.PartId}|{note.Id}|{slot}";   // 画布身份（记锚点选中状态用）
+            }
+            var configs = new TimelineCanvasConfig[slots];
+            for (int k = 1; k <= slots; k++)
+            {
+                var values = properties.Select(p => PhonemeMixLayers.Effective(p, k)).ToList();
+                var legacy = properties.Select(p => PhonemeMixLayers.FromLegacy(p, k)).Distinct().ToList();
+                var defaultLayer = legacy.Count == 1 ? legacy[0] : null;
+                var curve = window is { } w ? SampleCurve(context.Part, k, w.Start, w.End) : null;
+                var decor = new PhonemeMixCanvas.Decor(symbol, curve, languages, keyPrefix != null ? $"{keyPrefix}|{k}" : null);
+                configs[k - 1] = PhonemeMixCanvas.CreateConfig(decor, values, defaultLayer);
+            }
+            map.Add(slot, DiffSingerDeclarations.BuildPhonemeConfig(pc, slots, k => configs[k - 1]));
+        }
         return map;
+    }
+
+    // part 曲线「音素混合 k」在时间窗内按 5ms 均匀取样（全局秒，与合成采样同轴），未设包络时作画布背景；没有这条轨 → null。
+    //   NaN（未画）按 0。时间窗要盖住本音素可能显示的范围：音素的显示时间由宿主排版、声明时拿不到，
+    //   所以取 note 前后留余量（引导辅音在 note 头之前）。
+    static SampledCurve? SampleCurve(IVoiceSynthesisPartView part, int k, double start, double end)
+    {
+        if (!part.Automations.TryGetValue(DiffSingerDeclarations.SlotKey(DiffSingerDeclarations.KeyMixCurve, k), out var evaluator))
+            return null;
+        int n = Math.Clamp((int)Math.Ceiling((end - start) / 0.005) + 1, 2, 2048);
+        double step = (end - start) / (n - 1);
+        var positions = Enumerable.Range(0, n).Select(i => start + step * i).ToArray();
+        return new SampledCurve(start, step, evaluator.Evaluate(positions).Select(v => double.IsNaN(v) ? 0f : (float)Math.Clamp(v, 0, 1)).ToArray());
     }
 
     // 选中 part 去重后的已知解析上下文集（未知/解析失败过滤掉）。
