@@ -174,6 +174,8 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
                 piece.Phonemes = rendered.Phonemes;
                 piece.PitchReadback = rendered.PitchReadback;
                 piece.VarianceReadback = rendered.VarianceReadback;
+                piece.Timeline = rendered.Timeline;
+                PublishTimeline();
             }
         }
         catch (Exception ex)
@@ -273,24 +275,30 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         }
         var speakerMix = DiffSingerSpeakerMix.Create(Suffix(speaker), mixTracks, nFrames);
 
-        // pitch / variance 的 seed 自动化轨 → 逐帧 seed：归一化 [0,1] 放大到 uint32（哈希白化，刻度不影响质量）。
-        //   平线 = 全局 take；画区段 = 该区独立 take（时间维 × 值维）。无轨/未画/NaN → 0（= 保留 take-0）。
-        //   只有精确 v=0 映成 seed 0；任何画上去的 v>0 都映成非零 → 触发该帧重摇
-        //   （retake mask 命门，acoustic/pitch/variance 三域同语义：seed≠0 ⇒ retake=true）。
-        uint[] SampleSeedCurve(string key)
+        // 逐帧 seed（音高 / 参数 / 音色各一条）= 底子 + 重摇画布的段盖在上面：
+        //   底子 = 1.0 的种子曲线（只传值的空壳轨，[0,1] 放大到 uint32），没有就是全 0（= 原 take）；
+        //   段（按帧中心的局部 tick 取）覆盖的帧用段的 seed（含显式 0 = 盖住底子回到原 take），其余帧用底子。
+        //   seed 相同的帧结果相同；seed≠0 ⇒ 该帧重摇（retake mask 命门，三域同语义）。
+        var retakeValue = snapshot.TimelineCanvases.TryGetValue(RetakeCanvas.Id, out var retakeCanvas) ? RetakeCanvas.Read(retakeCanvas.Value) : null;
+        var retakeTicks = retakeValue != null ? retakeCanvas!.TimeConverter.ToTicks(frameTimes) : null;
+        uint[] SampleSeeds(RetakeRow row)
         {
             var seeds = new uint[nFrames];
-            if (snapshot.Automations.TryGetValue(key, out var seedAuto))
+            if (retakeValue?.IsLegacyCleared((int)row) != true && snapshot.Automations.TryGetValue(SeedKeys[(int)row], out var seedAuto))
             {
                 var v = seedAuto.Evaluator.Evaluate(frameTimes);
                 for (int f = 0; f < nFrames; f++)
-                    seeds[f] = double.IsNaN(v[f]) ? 0u : (uint)Math.Round(Math.Clamp(v[f], 0, SeedCurveMax) * uint.MaxValue);
+                    seeds[f] = SeedFromCurve(v[f]);
             }
+            if (retakeValue != null && retakeValue.Rows[(int)row] is { Count: > 0 } spans)
+                for (int f = 0; f < nFrames; f++)
+                    if (RetakeSpans.CoveredSeed(spans, retakeTicks![f]) is { } seed)
+                        seeds[f] = seed;
             return seeds;
         }
-        var seedPitchCurve = SampleSeedCurve(KeySeedPitch);
-        var seedVarianceCurve = SampleSeedCurve(KeySeedVariance);
-        var seedAcousticCurve = SampleSeedCurve(KeySeedAcoustic);
+        var seedPitchCurve = SampleSeeds(RetakeRow.Pitch);
+        var seedVarianceCurve = SampleSeeds(RetakeRow.Variance);
+        var seedAcousticCurve = SampleSeeds(RetakeRow.Acoustic);
 
         // —— 表现力 / 音区偏移曲线（轨按能力 gating 暴露；无轨/未画/NaN 即中性）——
         //   expressiveness → pitch 模型 expr 口 [0,1]，NaN→1（满表现力，等于 OpenUtau 无曲线默认）；
@@ -655,7 +663,8 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
             phonemes.Add(notes[kvp.Key].Id, new SynthesizedSyllable(leading, body, junction - noteHead));
         }
 
-        return new RenderResult(audio, renderStart, sr, phonemes, pitchReadback, varReadback);
+        return new RenderResult(audio, renderStart, sr, phonemes, pitchReadback, varReadback,
+            phones.Select(p => new RetakeCanvas.Block(p.StartTime, p.EndTime, CleanSymbol(p.Symbol))).ToList());   // 同钢琴窗：剥 lang/ 前缀
     }
 
     // 无 dur 预测器兜底：每 note 一元音、占满 note 时长（无对齐/无 head/tail 之外的处理）。
@@ -788,6 +797,19 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         }
     }
 
+    // 把各已合成块的音素时间线并起来登记给重摇画布（按 part），变了就让宿主重新声明（画布按新的音素画音素条）。
+    //   只在声库有重摇时做——没有重摇画布的 part 不必每合成一块就重新声明一次。
+    void PublishTimeline()
+    {
+        if (mResolve(PropsOf(mContext.PartProperties)) is not { } pc || !RetakeRows(pc.Resolved).Any(r => r))
+            return;
+        var merged = mPieces.Where(p => !p.Failed && p.Segment != null).SelectMany(p => p.Timeline).OrderBy(b => b.Start).ToList();
+        if (RetakeCanvas.Timelines.TryGetValue(mContext.PartId, out var old) && old.SequenceEqual(merged))
+            return;
+        RetakeCanvas.Timelines[mContext.PartId] = merged;
+        mContext.InvalidatePart();
+    }
+
     public IReadOnlyList<SynthesisStatusSegment> Status => BuildStatus();
 
     IReadOnlyList<SynthesisStatusSegment> BuildStatus()
@@ -840,7 +862,8 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         mContext.PitchDeviation.RangeModified.Unsubscribe(OnRangeModified);
         foreach (var automation in mSubscriptions.Values)
             automation.RangeModified.Unsubscribe(OnRangeModified);
-        mStackSubscription?.RangeModified.Unsubscribe(OnRangeModified);
+        foreach (var canvas in mCanvasSubscriptions.Values)
+            canvas.RangeModified.Unsubscribe(OnRangeModified);
         mContext.Committed.Unsubscribe(OnCommitted);
         foreach (var piece in mPieces)
             piece.Segment?.Dispose();
@@ -934,8 +957,11 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
 
         // 当前应订的轨集 = 固定轨(已 gating) ∪ 全量候选混音轨；混音候选里未选中的不会 live，下方按 live 过滤。
         var desired = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var key in BuildFixedAutomationConfigs(pc.Config, RetakeOf(pc.Resolved)).Keys)
+        foreach (var key in BuildFixedAutomationConfigs(pc.Config).Keys)
             desired.Add(key.Id);
+        // 1.0 的种子轨：重摇画布没设过时以只传值的空壳声明（见 LegacySeedTracks），下方按 live 过滤。
+        foreach (var key in SeedKeys)
+            desired.Add(key);
         foreach (var (key, _) in MixTrackKeys(pc.Resolved))
             desired.Add(key);
         // 音素混合曲线 phoneme_mix:1..MaxMixSlots：全量列入候选，下方按 live（宿主实际声明的 N 条）过滤订阅。
@@ -957,17 +983,24 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
                 mSubscriptions.Remove(key);
             }
 
-        // 说话人混合叠层画布：同样只订宿主当前声明了的那一个（声库没有可混入的音色时不声明）。
-        var stack = mContext.TimelineCanvases.TryGetValue(SpeakerMixCanvas.Id, out var canvas) ? canvas : null;
-        if (!ReferenceEquals(stack, mStackSubscription))
+        // 时间轴画布（说话人混合叠层、重摇）：同样只订宿主当前声明了的（声库没有对应能力时不声明）。
+        foreach (var id in TimelineCanvasIds)
         {
-            mStackSubscription?.RangeModified.Unsubscribe(OnRangeModified);
-            stack?.RangeModified.Subscribe(OnRangeModified);
-            mStackSubscription = stack;
+            var live = mContext.TimelineCanvases.TryGetValue(id, out var canvas) ? canvas : null;
+            mCanvasSubscriptions.TryGetValue(id, out var current);
+            if (ReferenceEquals(live, current))
+                continue;
+            current?.RangeModified.Unsubscribe(OnRangeModified);
+            live?.RangeModified.Subscribe(OnRangeModified);
+            if (live != null)
+                mCanvasSubscriptions[id] = live;
+            else
+                mCanvasSubscriptions.Remove(id);
         }
     }
 
-    ISynthesisTimelineCanvas? mStackSubscription;
+    static readonly string[] TimelineCanvasIds = [SpeakerMixCanvas.Id, RetakeCanvas.Id];
+    readonly Dictionary<string, ISynthesisTimelineCanvas> mCanvasSubscriptions = [];
 
     void OnCommitted()
     {
@@ -989,7 +1022,7 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
 
     sealed record RenderResult(float[] Audio, double StartTime, int SampleRate,
         IReadOnlyMap<string, SynthesizedSyllable> Phonemes, List<Point> PitchReadback,
-        Dictionary<string, IReadOnlyList<Point>> VarianceReadback);
+        Dictionary<string, IReadOnlyList<Point>> VarianceReadback, IReadOnlyList<RetakeCanvas.Block> Timeline);
 
     sealed class Piece
     {
@@ -1005,5 +1038,6 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         public IReadOnlyMap<string, SynthesizedSyllable> Phonemes = new Map<string, SynthesizedSyllable>();
         public IReadOnlyList<Point> PitchReadback = [];
         public IReadOnlyDictionary<string, IReadOnlyList<Point>> VarianceReadback = new Dictionary<string, IReadOnlyList<Point>>();
+        public IReadOnlyList<RetakeCanvas.Block> Timeline = [];   // 音素时间线（全局秒），给重摇画布的音素条
     }
 }

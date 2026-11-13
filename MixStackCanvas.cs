@@ -19,14 +19,17 @@ namespace DiffSingerForTuneLab;
 //   · 双击空白处 = 在该位置插一列（取现有值、曲线不变），并抓住离指针最近的那条线直接拖。
 //   · 拖点：竖着拖只动这一条线——先挤占上面那层，碰到相邻的线就推着它走（往回拖会复原）；横着拖整列一起平移（不越过相邻列）。
 //     几条线叠在同一点上时，按第一下往哪拖决定抓哪条：往上抓最上面那条、往下抓最下面那条——抓外侧的才不会把其余的一起推走。
-//   · 右键点中点 = 删掉这一列。Esc 取消拖动。
+//   · 右键点中点 = 删掉这一列；按住右键横着划过 = 删掉划过的所有列（走过的都删、往回划不复原，同宿主锚点的右键擦除；
+//     划的途中即时显示，松手提交）。Esc 取消拖动 / 划删。
 //   · 按下的归属（宿主契约）：图例、点、曲线区里的双击（有层时）归画布；单击空白、中键、Shift + 左键（宿主拉选区）、
-//     空白处右键与 Shift + 右键（宿主范围菜单）都不接。拖动不在移动里认领（OnMouseMove 从不置 Handled）。
+//     空白处右键与 Shift + 右键（宿主范围菜单）都不接。唯一在移动里认领的是空白处按下右键后划过阈值（划删）。
+//   · 叠放（宿主：参数区几块画布可同时开、按叠放顺序逐层问事件）：只在画了东西的地方接。不是激活的那块（IsBackground）
+//     只画各层的色带与线，不画点 / 网格 / 原成分底色 / 图例 / 提示——什么都不画出可操作的东西，也就什么都不接。
 public abstract class MixStackCanvas<T> : ICanvasControl where T : class
 {
     const double Pad = 6;
-    const double LegendH = 20;
-    const double LegendMinHeight = 56;   // 矮于此不画图例（只剩曲线）
+    const double LegendH = 24;            // 与重录画布的音素条同高
+    const double LegendMinHeight = 60;   // 矮于此不画图例（只剩曲线）
     const double DotRadius = 2.5;
     const double RingRadius = 5.5;
     const double HitRadius = 6;
@@ -36,7 +39,6 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
     static readonly CanvasPen GridPen = CanvasPen.Create(White.WithAlpha(28));
     static readonly CanvasPen HoverRingPen = CanvasPen.Create(White);
     static readonly CanvasPen GuidePen = CanvasPen.Create(White.WithAlpha(60));
-    static readonly CanvasPen EdgePen = CanvasPen.Create(White.WithAlpha(70));
     static readonly CanvasBrush OriginalBrush = CanvasBrush.Solid(White.WithAlpha(14));
     static readonly CanvasBrush OriginalSwatch = CanvasBrush.Solid(White.WithAlpha(90));
     static readonly CanvasBrush ChipBrush = CanvasBrush.Solid(Color.FromArgb(200, 40, 40, 44));
@@ -65,8 +67,6 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
     protected abstract double X(double pos);
     protected abstract double PosAt(double x);
     protected virtual bool AxisIsLinear => false;
-    // 在画布左右两缘画竖线（一个对象一块画布、一块挨一块时，相邻两块的边线并在一起就是分界线）。
-    protected virtual bool DrawEdges => false;
     protected abstract double MinGap { get; }   // 相邻两列至少隔多少（位置单位）
     protected virtual (double Min, double Max) PosRange => (double.NegativeInfinity, double.PositiveInfinity);
     protected abstract string OriginalName { get; }
@@ -129,8 +129,13 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
         var stack = Stack;
         int n = stack.Layers.Count;
 
-        d.DrawLine(new Point(from, Y(1)), new Point(to, Y(1)), GridPen);
-        d.DrawLine(new Point(from, Y(0)), new Point(to, Y(0)), GridPen);
+        // 叠在别的画布下面（IsBackground）时只画各层和点：网格、原成分的底色会把整块盖住。
+        bool front = !Host.IsBackground;
+        if (front)
+        {
+            d.DrawLine(new Point(from, Y(1)), new Point(to, Y(1)), GridPen);
+            d.DrawLine(new Point(from, Y(0)), new Point(to, Y(0)), GridPen);
+        }
 
         // 顶点 = 视野两缘 + 视野里的各列；横轴与位置不成正比时再每 3 像素补一个（两列之间按位置线性，在 x 上就不是直线了）。
         var xs = new List<double> { from, to };
@@ -143,12 +148,15 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
         double Top(int k, int i) => i < 0 ? 0 : bounds[k][i];
 
         // 原成分 = 最上面一条线到顶。
-        var original = new List<Point>();
-        for (int k = 0; k < xs.Count; k++)
-            original.Add(new Point(xs[k], Y(n > 0 ? Top(k, n - 1) : 0)));
-        original.Add(new Point(to, Y(1)));
-        original.Add(new Point(from, Y(1)));
-        d.FillPolygon(original, OriginalBrush);
+        if (front)
+        {
+            var original = new List<Point>();
+            for (int k = 0; k < xs.Count; k++)
+                original.Add(new Point(xs[k], Y(n > 0 ? Top(k, n - 1) : 0)));
+            original.Add(new Point(to, Y(1)));
+            original.Add(new Point(from, Y(1)));
+            d.FillPolygon(original, OriginalBrush);
+        }
 
         for (int i = 0; i < n; i++)
         {
@@ -160,33 +168,23 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
             band.AddRange(upper);
             for (int k = xs.Count - 1; k >= 0; k--)
                 band.Add(new Point(xs[k], Y(Top(k, i - 1))));
-            d.FillPolygon(band, CanvasBrush.Solid(color.WithAlpha(Host.IsBackground ? (byte)40 : (byte)72)));
+            d.FillPolygon(band, CanvasBrush.Solid(color.WithAlpha(72)));   // 背景态由宿主统一压暗，这里不再自己调淡
             d.DrawPolyline(upper, CanvasPen.Create(color, 2));
         }
 
-        if (DrawEdges)
+        // 点只在前台画：叠在下面（背景）时只留色带与线，也就不接任何操作（画了才接）。
+        for (int c = 0; front && c < stack.Columns.Count; c++)
         {
-            if (from <= 0.5)
-                d.DrawLine(new Point(0.5, 0), new Point(0.5, Host.Height), EdgePen);
-            if (to >= Host.Width - 0.5)
-                d.DrawLine(new Point(Host.Width - 0.5, 0), new Point(Host.Width - 0.5, Host.Height), EdgePen);
-        }
-
-        if (!Host.IsBackground)
-        {
-            for (int c = 0; c < stack.Columns.Count; c++)
+            double x = X(stack.Columns[c].Pos);
+            if (x < from - RingRadius || x > to + RingRadius)
+                continue;
+            var b = MixStack.Boundaries(MixStack.Pad(stack.Columns[c].Weights, n));
+            for (int i = 0; i < n; i++)
             {
-                double x = X(stack.Columns[c].Pos);
-                if (x < from - RingRadius || x > to + RingRadius)
-                    continue;
-                var b = MixStack.Boundaries(MixStack.Pad(stack.Columns[c].Weights, n));
-                for (int i = 0; i < n; i++)
-                {
-                    var center = new Point(x, Y(b[i]));
-                    d.FillEllipse(center, DotRadius, DotRadius, CanvasBrush.Solid(ColorAt(stack, i)));
-                    if (mHot is { } hot && hot.Column == c && i >= hot.Lo && i <= hot.Hi)
-                        d.StrokeEllipse(center, RingRadius, RingRadius, HoverRingPen);
-                }
+                var center = new Point(x, Y(b[i]));
+                d.FillEllipse(center, DotRadius, DotRadius, CanvasBrush.Solid(ColorAt(stack, i)));
+                if (mHot is { } hot && hot.Column == c && i >= hot.Lo && i <= hot.Hi)
+                    d.StrokeEllipse(center, RingRadius, RingRadius, HoverRingPen);
             }
         }
 
@@ -263,7 +261,7 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
                 case ChipKind.Layer:
                     bool clickable = kind == ChipKind.Layer && LayerMenu(layer, stack.Layers[layer]).Count > 0;
                     d.FillRectangle(rect, hot && clickable ? ChipHoverBrush : ChipBrush, 4);
-                    var swatch = new Rect(rect.Left + 7, rect.Top + 5, 10, 10);
+                    var swatch = new Rect(rect.Left + 7, rect.Top + (rect.Height - 10) / 2, 10, 10);
                     d.FillRectangle(swatch, kind == ChipKind.Original ? OriginalSwatch : CanvasBrush.Solid(ColorAt(stack, layer)), 2);
                     string text = kind == ChipKind.Original ? OriginalName : LayerName(stack.Layers[layer]);
                     d.DrawText(text, new Rect(swatch.Right + 6, rect.Top, rect.Width, rect.Height), TextBrush, ChipStyle);
@@ -358,11 +356,13 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
 
     public void OnMouseDown(CanvasMouseButtonEvent e)
     {
-        if (mDrag != null)
+        if (mDrag != null || mErase is { Claimed: true })
         {
             e.Handled = true;   // 拖动中又按别的键：吞掉
             return;
         }
+        if (Host.IsBackground)
+            return;   // 叠在下面：点不画，什么都不接
         var p = e.Position;
         bool shift = e.Modifiers.HasFlag(CanvasModifierKeys.Shift);
         if (e.Button == CanvasMouseButton.Primary && ChipAt(p) is { } chip)
@@ -392,10 +392,13 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
         var hit = HitPoint(p);
         if (e.Button == CanvasMouseButton.Secondary)
         {
-            if (shift || hit is not { } h)
+            if (shift || Stack.Layers.Count == 0)
                 return;   // 交给宿主（范围菜单）
-            e.Handled = true;
-            DeleteColumn(h.Column);
+            // 右键划过 = 删掉划过的点。按在点上：接住（只点一下 = 删这个点）；按在空白：先不接（单击照常交给宿主 / 下层），
+            //   划过阈值再在移动里认领。
+            mErase = new Erase { StartPos = PosAt(p.X), Start = Stack, Pressed = hit?.Column, Claimed = hit != null };
+            if (hit != null)
+                e.Handled = true;
             return;
         }
         if (e.Button != CanvasMouseButton.Primary)
@@ -579,29 +582,104 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
         Host.Invalidate();
     }
 
-    void DeleteColumn(int column)
+    static (double Start, double End)? SpanUnion((double Start, double End)? a, (double Start, double End)? b)
+        => a is { } x && b is { } y ? (Math.Min(x.Start, y.Start), Math.Max(x.End, y.End)) : null;
+
+    // —— 右键划过删点 ——
+
+    sealed class Erase
     {
-        var stack = Stack;
-        var span = MixStack.AffectedSpan(stack.Columns, column);
-        SetDraft(stack.RemoveColumn(column));
-        Commit(span);
+        // 位置一律按数据的位置单位记（PosAt），不记像素：划的途中视图会滚动，像素就对不上原来的地方了。
+        public required double StartPos;
+        // 划过的范围 = 指针到过的最左到最右（路径连续，中间都走过）：往回划不会把已删的点还回来（同宿主锚点的右键擦除）。
+        public double MinPos = double.PositiveInfinity;
+        public double MaxPos = double.NegativeInfinity;
+        public required MixStack<T> Start;
+        public required int? Pressed;    // 按在哪个点上（只点一下就删它）；按在空白 = null
+        public required bool Claimed;    // 这次按下归画布了（按在点上，或空白处划过了阈值）
+        public bool Swept;               // 划过了阈值：按划过的范围删
+    }
+
+    const double EraseThreshold = 3;
+
+    // 划过的范围里的列：范围按位置记，判定时换到当前视图的 x（含点的半径）。
+    List<int> SweptColumns(Erase erase)
+    {
+        double lo = X(Math.Min(erase.StartPos, erase.MinPos)) - DotRadius, hi = X(Math.Max(erase.StartPos, erase.MaxPos)) + DotRadius;
+        var columns = erase.Start.Columns;
+        return Enumerable.Range(0, columns.Count).Where(c => X(columns[c].Pos) is var x && x >= lo && x <= hi).ToList();
+    }
+
+    void EraseTo(double x)
+    {
+        if (mErase is not { } erase)
+            return;
+        double pos = PosAt(x);
+        erase.MinPos = Math.Min(erase.MinPos, pos);
+        erase.MaxPos = Math.Max(erase.MaxPos, pos);
+        var stack = erase.Start;
+        foreach (int c in SweptColumns(erase).OrderByDescending(c => c))
+            stack = stack.RemoveColumn(c);
+        SetDraft(stack);
         mHot = null;
         Host.Invalidate();
     }
 
-    static (double Start, double End)? SpanUnion((double Start, double End)? a, (double Start, double End)? b)
-        => a is { } x && b is { } y ? (Math.Min(x.Start, y.Start), Math.Max(x.End, y.End)) : null;
+    void EndErase()
+    {
+        if (mErase is not { } erase)
+            return;
+        mErase = null;
+        var removed = erase.Swept ? SweptColumns(erase) : erase.Pressed is { } pressed ? [pressed] : [];
+        if (removed.Count == 0)
+        {
+            DiscardDraft();
+            Host.Invalidate();
+            return;
+        }
+        var columns = erase.Start.Columns;
+        var stack = erase.Start;
+        foreach (int c in removed.OrderByDescending(c => c))
+            stack = stack.RemoveColumn(c);
+        SetDraft(stack);
+        // 改动范围：第一个删掉的点的前一列 … 最后一个删掉的点的后一列（到头了 = 整条）。
+        var first = MixStack.AffectedSpan(columns, removed.Min());
+        var last = MixStack.AffectedSpan(columns, removed.Max());
+        Commit(first is { } a && last is { } b ? (a.Start, b.End) : null);
+        mHot = null;
+        Host.Invalidate();
+    }
+
+    void CancelErase()
+    {
+        if (mErase == null)
+            return;
+        mErase = null;
+        DiscardDraft();
+        Host.Invalidate();
+    }
 
     public void OnMouseMove(CanvasMouseEvent e)
     {
         mPointerX = e.Position.X;
+        if (mErase is { } erase)
+        {
+            if (!erase.Swept && Math.Abs(e.Position.X - X(erase.StartPos)) >= EraseThreshold)
+                erase.Swept = erase.Claimed = true;
+            if (erase.Swept)
+            {
+                e.Handled = true;   // 认领这次拖动（空白处按下时还没认领）
+                EraseTo(e.Position.X);
+            }
+            return;
+        }
         if (mDrag != null)
         {
             DragTo(e.Position);
             return;
         }
-        mHotChip = ChipAt(e.Position) is { } chip ? (chip.Kind, chip.Layer) : null;
-        mHot = mHotChip == null ? HitPoint(e.Position) : null;
+        mHotChip = Host.IsBackground ? null : ChipAt(e.Position) is { } chip ? (chip.Kind, chip.Layer) : null;
+        mHot = mHotChip == null && !Host.IsBackground ? HitPoint(e.Position) : null;
         Host.Invalidate();
     }
 
@@ -609,11 +687,19 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
     {
         if (e.Button == CanvasMouseButton.Primary)
             EndDrag();
+        else if (e.Button == CanvasMouseButton.Secondary && mErase is { } erase)
+        {
+            // 没认领的按下被别人（宿主范围菜单 / 下层画布）拿走时补发的抬起：什么都不做。
+            if (!erase.Claimed)
+                CancelErase();
+            else
+                EndErase();
+        }
     }
 
     public void OnMouseLeave(CanvasMouseEvent e)
     {
-        if (mDrag != null)
+        if (mDrag != null || mErase != null)
             return;
         mPointerX = null;
         mHot = null;
@@ -628,10 +714,16 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
             e.Handled = true;
             CancelDrag();
         }
+        else if (e.Key == CanvasKey.Escape && mErase != null)
+        {
+            e.Handled = true;
+            CancelErase();
+        }
     }
 
     MixStack<T>? mDraft;
     Drag? mDrag;
+    Erase? mErase;
     (int Column, int Lo, int Hi)? mHot;
     (ChipKind Kind, int Layer)? mHotChip;
     double? mPointerX;

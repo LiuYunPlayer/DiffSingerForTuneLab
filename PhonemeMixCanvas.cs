@@ -27,7 +27,8 @@ public static class PhonemeMixCanvas
     //   Languages = 可选语言 (id, 显示名)，null = 单语言、不出语言选项；Legacy = 没存新值时的 1.0 数据，null = 没有。
     public sealed record Decor(string? Symbol, IReadOnlyList<(string Id, string Display)>? Languages, Legacy? Legacy);
 
-    static readonly string[] Palette = { "#BA68C8", "#64B5F6", "#81C784", "#FFB74D", "#F06292", "#4DD0E1", "#DCE775", "#9575CD" };
+    // 第一个颜色同时是标签栏颜色（青，187°；参数配色见 DiffSingerDeclarations 的色相表），其余按色相错开。
+    static readonly string[] Palette = { "#4DD0E1", "#64B5F6", "#81C784", "#FFB74D", "#F06292", "#BA68C8", "#DCE775", "#9575CD" };
 
     // 每次声明现建（工厂很便宜）。values = 各选中音素存的值（null = 没存）。摘要（侧栏那一行）在这里按值算好；
     //   画布本身只在参数面板里、永远只对应一个音素，所以只有侧栏多选时才会有多个值。
@@ -99,7 +100,6 @@ public static class PhonemeMixCanvas
         }
 
         protected override double MinGap => 0.001;
-        protected override bool DrawEdges => true;   // 音素一块挨一块，边线即音素分界
         protected override (double Min, double Max) PosRange => (0, 1);
         protected override string OriginalName => mDecor.Symbol is { Length: > 0 } symbol ? symbol : L.Tr("Original phoneme");
 

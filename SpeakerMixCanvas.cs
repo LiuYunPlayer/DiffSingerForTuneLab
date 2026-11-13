@@ -29,8 +29,9 @@ public static class SpeakerMixCanvas
         string OriginalName,
         IReadOnlyList<(string Suffix, SampledCurve Curve)> Legacy);
 
+    // 标签栏颜色：金（50°；参数配色见 DiffSingerDeclarations 的色相表）。
     public static TimelineCanvasConfig CreateConfig(Decor decor)
-        => TimelineCanvasConfig.Create(host => new Canvas(host, decor));
+        => TimelineCanvasConfig.Create(host => new Canvas(host, decor)).WithColor("#E5C873");
 
     // —— 值 ——
     //   {"speakers": ["A", "B"], "columns": [[tick, wA, wB], ...]}：speakers 自下而上；每列 = 局部 tick + 各层厚度（列的读写见 MixStackCodec）。

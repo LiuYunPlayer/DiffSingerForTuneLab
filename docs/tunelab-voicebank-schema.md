@@ -121,7 +121,7 @@ released: 2024-06              # 可选：跨模型排序用（决定"最新模�
 retake:
   acoustic: true                # 已导出 acoustic note 级 retake（软条件 mask）
   pitch: true                   # 已导出 pitch retake mask
-  variance: false               # 未导出 → 不暴露 variance seed 轨
+  variance: false               # 未导出 → 重录画布没有"参数"这一行
 
 # ---- 音素混合能力（纯声明，单个 bool，默认 false）----
 phoneme_mix: true               # acoustic + pitch + variance 均已重导出带 tokens_b/blend/encoder_out_b → 暴露帧级音素混合 UI
@@ -162,7 +162,7 @@ voices:                         # 可选：出现 = 白名单；缺失 = 退化�
 | `version_label` | string | ✗ | 显示为 `v{version}` | 版本的人类可读标签，仅显示、不参与比较 |
 | `version_label_i18n` | map<locale,string> | ✗ | 回退 `version_label` | 版本标签本地化 |
 | `released` | ISO 日期，可右截断 | ✗ | 无（视作最旧；并列→ model id 兜底） | 跨模型排序键。`YYYY`/`YYYY-MM`/`YYYY-MM-DD`，月/日两位零填充，缺省段补 `-01` 后比较 |
-| `retake.{acoustic,pitch,variance}` | bool | ✗ | `false` | 是否暴露对应 seed 轨 |
+| `retake.{acoustic,pitch,variance}` | bool | ✗ | `false` | 重录画布是否有对应的行（见 §7.1） |
 | `phoneme_mix` | bool | ✗ | `false` | 是否暴露帧级音素混合 UI（逐音素叠层画布，见 §7） |
 | `languages` | map | ✗ | dsconfig 全部语言、显示=裸 id | 语言显示叠加层 |
 | `languages.default` | string | ✗ | dsconfig languages 首项 | 模型级默认语言 |
@@ -207,15 +207,18 @@ retake 能力取决于模型 ONNX 是否用 fork 版重导出（把初始噪声�
 
 **因此：retake 三位纯由作者声明，默认 `false`。** 探测顶多作为合成时的**静默兜底**（声明 true 但模型实际无 `noise` 输入 → 该次合成按无 retake 处理，不写任何东西）。作者声明错了是作者责任。
 
-声明位与 seed 自动化轨一一对应（见 [DiffSingerDeclarations.cs](../DiffSingerDeclarations.cs#L91-L97)）：
+声明位与重录画布（part 级时间轴画布 `retake`，见 [RetakeCanvas.cs](../RetakeCanvas.cs)）的行一一对应；三位全 false 时不声明这块画布：
 
-| 声明位 | 控制的 seed 轨 |
-|---|---|
-| `retake.pitch` | `seed_pitch`（Pitch seed） |
-| `retake.variance` | `seed_variance`（Variance seed） |
-| `retake.acoustic` | `seed_acoustic`（Timbre seed） |
+| 声明位 | 重录画布的行 | 画布值里的键 | 1.0 的种子曲线（只读兼容） |
+|---|---|---|---|
+| `retake.pitch` | 音高 | `pitch` | `seed_pitch` |
+| `retake.variance` | 参数 | `variance` | `seed_variance` |
+| `retake.acoustic` | 音色 | `acoustic` | `seed_acoustic` |
 
-> 当前实现里三条 seed 轨**无条件**暴露；接入本字段后应改为按对应 `retake.*` 位 gating。
+画布值：`{"pitch": [[start, end, seed, 历史...], ...], "variance": [...], "acoustic": [...], "legacy_cleared": ["pitch", ...]}`——
+start / end 为 part 内局部 tick，seed 为 uint32（0 = 原 take），历史为这一段录过的 take（旧 → 新）；`legacy_cleared` 列出不再读 1.0 曲线的行。
+合成按帧取 seed：底子 = 1.0 的种子曲线（`round(v·uint.MaxValue)`；没有 / 已清除 = 0），画布的段盖在上面。
+1.0 的三条种子曲线不再有控件，轨上有内容、且未清除时以只传值的空壳声明，仅为合成照旧读到。
 
 ### 7.2 phoneme_mix
 
@@ -318,7 +321,7 @@ name_i18n: { en-US: Choir 2024 }
 | 无 `tunelab.yaml` | 完全等同今天：voiceId = 文件夹名，整模型 1 voice，speaker 走 part 下拉 + 混音容器 |
 | 有文件但无 `voices` 块 | 用文件的 `id`/`name`，但仍整模型 1 voice（不拆 speaker） |
 | 有 `voices` 块 | speaker 拆成多 voice、白名单生效、混音门控生效 |
-| 无 `retake` 块 | 三位皆 false，不暴露任何 seed 轨 |
+| 无 `retake` 块 | 三位皆 false，不声明重录画布 |
 | 无 `languages` 块 | 用 dsconfig 全部语言，下拉显示裸 id（今天行为） |
 | 同 voice id 跨多模型 | 合并为一个顶层 voice + 模型下拉 |
 | 同 model id 多版本 | 归一个模型 + 版本下拉 |
@@ -379,7 +382,7 @@ voices:
 | [CharacterMetadata.cs](../CharacterMetadata.cs) | 读 character.yaml/.txt | 保留为回退源；`tunelab.yaml` 字段优先 |
 | [DiffSingerVoiceEngine.cs](../DiffSingerVoiceEngine.cs) `CreateSession` | 按 voiceId 取单一 RootPath | 按 voiceId + model/version 属性解析到具体物理目录；模型缓存 key 纳入 (model, version) |
 | [DiffSingerDeclarations.cs](../DiffSingerDeclarations.cs) `BuildPartConfig` | speaker 下拉 + 混音容器 + 语言 | 新增 **model 下拉 + version 下拉** part 属性；混音候选按 §9 收窄到选中 (model,version) |
-| `BuildFixedAutomationConfigs` | 三条 seed 轨无条件暴露 | 按 `retake.*` 位 gating |
+| `BuildFixedAutomationConfigs` | 三条 seed 轨无条件暴露 | 种子轨移出（重录改为画布，按 `retake.*` 位决定画布的行，见 §7.1） |
 | `VoicebankConfig` / 新增 `TunelabManifest` | 仅解析 dsconfig | dsconfig 仍出 DSP/模型契约；新增类解析 tunelab.yaml 作者层（id/name+i18n/version/released/retake/voices/languages），两者不重叠合并 |
 
 ## 14. part 属性 / 自动化轨字段存储约定（跨引擎复用契约）
@@ -418,7 +421,7 @@ TuneLab 在切换引擎 / 音源时，**不清空 part 里已存的属性与 aut
 | `expressiveness` | 混合比 | `[0, 1]` | `1` | 1=满表现力（模型自由轮廓）、0=贴谱面音高（OpenUtau PEXP 0~100 小数化） | 逐帧喂 pitch 模型 `expr` 口；仅 dspitch `use_expr` 时暴露 |
 | `tone_shift` | 加性 | `[-12, 12]` | `0` | 半音（物理单位不归一；OpenUtau SHFC ±1200 音分）：听感音高不变、音色换音区 | 声学 `f0 × 2^(v/12)`、variance pitch `+v`、声码器吃原始 f0；仅 `pitch_controllable` 声码器时暴露 |
 | `mix:<suffix>` | 比例 | `[0, 1]` | `0` | 0=不混入；逐帧标准化(Σ>1 归一) | 直接累积（[DiffSingerSpeakerMix.cs](../DiffSingerSpeakerMix.cs)） |
-| `seed_pitch`/`seed_variance`/`seed_acoustic` | 标称 | `[0, 1]` | `0` | 见 §14.3 | `round(v·uint.MaxValue)`→uint32 哈希 |
+| `seed_pitch`/`seed_variance`/`seed_acoustic`（1.0，只读兼容） | 标称 | `[0, 1]` | `0` | 见 §14.3 | `round(v·uint.MaxValue)`→uint32 哈希 |
 
 > 反例：`speed` **不要**归一到 `[0,1]`——百分比倍率（1=原速）本身是更强的公共认知。归一化只对无物理单位或可任意定标的量做。
 
@@ -432,7 +435,7 @@ TuneLab 在切换引擎 / 音源时，**不清空 part 里已存的属性与 aut
 > - 裸名 `energy`/`breathiness`/`voicing`/`tension` 是**生态标准名**（对齐 ACE Studio / ACEP）**且是存进工程文件的 key**（`MidiPartInfo.Automations`），按本节纪律 2 该留给**归一化偏差轨**——别的引擎复用同 key 时值在量程内、语义相近，复用是 feature 而非脏数据。
 > - 绝对声学量与具体模型的输出单位绑定，本就不该占公共名；挂在插件私有的 `<key>_actual` 上，撞键风险归零。
 > - **回显轨的 key 跟着实参轨改（必须同 Id），但显示名仍用裸名**——宿主明文不要求配对两侧同名。于是 tabbar 是「能量」/「能量：实参」、chip 是「能量」，三者不重名而用户认的物理量名不变。回显 key 改动零成本：回显**不进工程文件**（每次合成现算，见 §14.4）。
-> - **呈现次序**（tabbar 按引擎声明序排，越常用越靠前）：基础调教区（四条偏差轨 + `gender`/`speed`/口型/表现力/音区偏移）→ **四条实参轨连成一块** → 三条 seed（最不常用，换 take 是偶发动作）。刻意不做"每个参数后面紧跟它的实参轨"的穿插——那会让常用的四条被高级轨隔开、横向找轨得跳着看。
+> - **呈现次序**（tabbar 按引擎声明序排，越常用越靠前）：基础调教区（四条偏差轨 + `gender`/`speed`/口型/表现力/音区偏移）→ **四条实参轨连成一块**（重录不再是轨，见 §7.1）。刻意不做"每个参数后面紧跟它的实参轨"的穿插——那会让常用的四条被高级轨隔开、横向找轨得跳着看。
 > - 附带好处：**没有任何 key 迁移**。本次改动之前画过 `energy` 等四条曲线的工程，语义原封不动（仍是那条归一化 delta 轨），实参轨是新增的空轨。§14.1 纪律 1 未被触碰。
 >
 > 残留风险仅在 `<key>_actual` 这组私有 key 上：若将来另一个引擎恰好也声明 `energy_actual` 而量纲不同（比如线性幅度而非 dB），跨引擎复用会脏。这属于"同名同义但不同单位"的通用风险，且这组 key 本就随模型输出单位走、无公共约定可依；相比之下把绝对量塞进裸名 `energy` 会让**每一个**按生态标准声明该 key 的引擎都踩坑，代价大得多。
@@ -489,6 +492,8 @@ logit 本身无界，但提取时 `r` 先被**硬编码**（不是配置项）cl
 **SHMC 声库（dsconfig `use_shift_mouth_opening_embed: true`，fork PR#2 实验）**：声学接受帧级口型偏移 `shift_mouth_opening = alpha ∈ [-1,1]`（相对模型隐式基线的自蒸馏控制量，非绝对口型曲线；键取偏移语义，`mouth_opening` 留给将来可能的绝对曲线轨）。模型原生量程即编辑量程、中性 0 = 不喂即无偏移 → 老工程/无轨零影响；无域转换、无方差器基线（也就没有回显轨）。冻结导出（`--freeze_shift_mouth_opening`）时导出器写 flag 为 false，轨随能力 gating 消失。alpha→偏移曲线的映射公式烘焙在 student 训练期，插件侧只透传——手感问题（分段 (1−α) 插值的增益漂移/压扁/闭合保真）属训练侧议题。
 
 ### 14.3 seed：标称值（nominal），不是幅度（magnitude）
+
+> 现在 seed 由重录画布（§7.1）以 uint32 整数直接存；本节描述的 `[0,1]` 曲线刻度只用于读取 1.0 工程的种子曲线（作合成底子）。
 
 seed 是"哪一个 take"的**身份令牌**，没有大小语义（seed 0.4 不比 0.3"更大"），故：
 

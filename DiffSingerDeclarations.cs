@@ -28,13 +28,16 @@ public static class DiffSingerDeclarations
     public const string KeyLanguage = "language";
     public const string KeyModel = "model";        // manifest：模型下拉（part 属性）
     public const string KeyVersion = "version";    // manifest：版本下拉（part 属性，"" = 最新跟随）
-    // 随机种子轨（逐帧 = 时间维×值维 → 区域独立 take）：按 manifest retake 三位 gating。
+    // 1.0 的随机种子轨（逐帧 seed 曲线，[0,1]，下标同 RetakeRow）。现在改由重摇画布（RetakeCanvas）编辑：轨不再有控件，
+    //   轨上有内容就一直声明成只传值的空壳，当合成的底子——画布的段盖在上面，段外照旧按旧曲线（精确、不换算、不碎）。
     public const string KeySeedPitch = "seed_pitch";
     public const string KeySeedVariance = "seed_variance";
     public const string KeySeedAcoustic = "seed_acoustic";
-    // seed 轨归一化为 [0,1]（最通用刻度，别的 retake 引擎天然兼容、撞键也不越界）；
-    //   合成期 round(v·uint.MaxValue) 放大到 uint32 喂位置寻址哈希（哈希白化 → 刻度不影响噪声质量，见 DiffSingerNoise）。
+    public static readonly string[] SeedKeys = [KeySeedPitch, KeySeedVariance, KeySeedAcoustic];
+    // 1.0 的 seed 曲线值 [0,1] → uint32 seed：round(v·uint.MaxValue)（哈希白化 → 刻度不影响噪声质量，见 DiffSingerNoise）；NaN / 0 = 原 take。
     public const double SeedCurveMax = 1;
+    public static uint SeedFromCurve(double v)
+        => double.IsNaN(v) ? 0u : (uint)Math.Round(Math.Clamp(v, 0, SeedCurveMax) * uint.MaxValue);
     // 1.0 的说话人混合 = part 属性 speaker_mix（键控容器，条目键 = suffix）+ 每人一条自动化轨 mix:<suffix>。现在改由叠层画布
     //   （SpeakerMixCanvas）编辑：容器不再声明（属性整个传给合成，不声明也读得到），只读来作画布的默认值；mix: 轨只在画布没设过、
     //   轨上有内容时声明成只传值的空壳（没有任何控件）——合成只带已声明的轨，不声明就听不到 1.0 工程原来的混合。画布一设就不再声明。
@@ -109,6 +112,9 @@ public static class DiffSingerDeclarations
     //     上行（y>1）线性 +48(y−1)：满偏 1.25 = +12dB（与 energy 正向满偏对齐、避开 0dBFS 过载区）；
     //       中性线两侧斜率相等（48）、过线无顿挫（仅二阶导跳变）。
     //     预测 < −72dB 的帧（本就近静音）下行中段轻微下越 −96，由合成期 clamp 兜住。详见 schema 文档 §14.2。
+    // 参数配色按色相环排开（相邻至少 ~20°，标签栏里一眼分得开），加新参数先挑空档：
+    //   0° 重录 #E57373 · 26° 性别 · 50° 说话人混合 #E5C873 · 78° 发声 · 120° 音区偏移 · 161° 气声 ·
+    //   187° 音素混合 #4DD0E1 · 205° 语速 · 230° 口型 #738AE5 · 266° 张力 · 300° 表现力 · 334° 能量。
     // 配色：偏差轨与回显轨用 Color（与本轨历来配色一致），实参轨用同色系提亮的 ActualColor——
     //   同一参数一眼可辨为一家，细线又能压在半透明回显面积上看清。
     public static readonly VarianceSpec[] Variances =
@@ -125,20 +131,39 @@ public static class DiffSingerDeclarations
     //   绝对量没有"中性值"可言，这只是缺基线时的唯一确定选择；实参轨画满即可完全接管。
     public const float VarianceFallback = DiffSingerVarianceCurve.Fallback;
 
-    // manifest retake 三位（legacy → 全 false ⇒ 不暴露任何 seed 轨）。
+    // manifest retake 三位（legacy → 全 false ⇒ 不暴露重摇）。
     public static (bool Acoustic, bool Pitch, bool Variance) RetakeOf(ResolvedVoice resolved)
         => resolved.Manifest is { } m ? (m.RetakeAcoustic, m.RetakePitch, m.RetakeVariance) : (false, false, false);
+
+    // 同上，按 RetakeRow 下标（音高 / 参数 / 音色）。
+    public static bool[] RetakeRows(ResolvedVoice resolved)
+    {
+        var (acoustic, pitch, variance) = RetakeOf(resolved);
+        return [pitch, variance, acoustic];
+    }
+
+    // 还要照旧声明的 1.0 种子轨（RetakeRow 下标）：声库有这类 retake、轨上有内容、重录画布里没标"已清除"的那些（合成的底子）。
+    //   标了已清除的不再声明——数据还在工程里（插件删不了宿主的自动化轨），只是不参与合成。
+    public static List<int> LegacySeedTracks(PartContext pc, IVoiceSynthesisPartView part)
+    {
+        var rows = RetakeRows(pc.Resolved);
+        var value = part.TimelineCanvases.TryGetValue(RetakeCanvas.Id, out var v) ? RetakeCanvas.Read(v) : null;
+        return Enumerable.Range(0, 3)
+            .Where(r => rows[r] && part.Automations.ContainsKey(SeedKeys[r]) && value?.IsLegacyCleared(r) != true).ToList();
+    }
 
     // 音素混合能力（manifest phoneme_mix；legacy/未重导出 → false ⇒ 不暴露任何音素混合 UI）。
     public static bool HasPhonemeMix(PartContext pc) => pc.Resolved.Manifest?.PhonemeMix ?? false;
 
     // —— 自动化轨（可编辑曲线）= 固定轨 + 1.0 的说话人混合轨与音素混合曲线（只传值、只为合成照旧读到，见 KeyMix / KeyMixCurve）——
     //   legacyMix = 还要照旧声明的 1.0 mix 轨（见 LegacyMixTracks）；legacyPhonemeMix = 还要照旧声明的 1.0 音素混合槽号
-    //   （见 LegacyPhonemeMixCurves）。
+    //   （见 LegacyPhonemeMixCurves）；legacySeeds = 还要照旧声明的 1.0 种子轨（RetakeRow 下标，见 LegacySeedTracks）。
     public static OrderedMap<PropertyKey, AutomationConfig> BuildAutomationConfigs(
-        PartContext pc, IReadOnlyList<string> legacyMix, IReadOnlyList<int> legacyPhonemeMix)
+        PartContext pc, IReadOnlyList<string> legacyMix, IReadOnlyList<int> legacyPhonemeMix, IReadOnlyList<int> legacySeeds)
     {
-        var map = BuildFixedAutomationConfigs(pc.Config, RetakeOf(pc.Resolved));
+        var map = BuildFixedAutomationConfigs(pc.Config);
+        foreach (int r in legacySeeds)
+            map.Add((SeedKeys[r], SeedKeys[r]), AutomationConfig.Create().WithDefault(0));   // 只传值：1.0 的基线 0；合成侧自钳 [0,1]
         var set = SpeakerSet.Compute(pc.Resolved);
         foreach (var (suffix, display, _) in SelectedMixTracks(set, legacyMix))
             map.Add((KeyMixPrefix + suffix, display), AutomationConfig.Create().WithDefault(0));   // 只传值：1.0 的基线 0；不量化，合成侧自钳 [0,1]
@@ -147,12 +172,11 @@ public static class DiffSingerDeclarations
         return map;
     }
 
-    // 固定轨（与 part 属性无关）：variance（按声库能力）+ Gender/Speed + seed（按 retake gating）。
-    public static OrderedMap<PropertyKey, AutomationConfig> BuildFixedAutomationConfigs(
-        VoicebankConfig config, (bool Acoustic, bool Pitch, bool Variance) retake)
+    // 固定轨（与 part 属性无关）：variance（按声库能力）+ Gender/Speed/…。重摇不在这里（重摇画布，见 RetakeCanvas）。
+    public static OrderedMap<PropertyKey, AutomationConfig> BuildFixedAutomationConfigs(VoicebankConfig config)
     {
         var map = new OrderedMap<PropertyKey, AutomationConfig>();
-        // 呈现次序（tabbar 按声明序排）= 基础调教区（四条偏差轨 + gender/speed/…）→ 实参轨四条 → seed 三条，
+        // 呈现次序（tabbar 按声明序排）= 基础调教区（四条偏差轨 + gender/speed/…）→ 实参轨四条，
         //   越常用越靠前。偏差轨与实参轨**各自成块、不穿插**：穿插会让常用的四条被高级轨隔开、横向找轨要跳着看。
         foreach (var v in Variances)
             if (v.Use(config))
@@ -164,7 +188,7 @@ public static class DiffSingerDeclarations
             map.Add((KeySpeed, L.Tr("Speed")), Continuous("#73B5E5", SpeedBaseline, SpeedMin, SpeedMax));
         if (config.UseShiftMouthOpeningEmbed)
             map.Add((KeyMouthOpening, L.Tr("Mouth opening")),
-                Continuous("#C273E5", MouthOpeningBaseline, MouthOpeningMin, MouthOpeningMax));
+                Continuous("#738AE5", MouthOpeningBaseline, MouthOpeningMin, MouthOpeningMax));   // 蓝（230°）：让开张力 / 表现力的紫
         // 表现力（pitch 模型 expr 口，dspitch use_expr 声明）；音区偏移（宿主 f0 技巧，仅 pitch_controllable 声码器可行）。
         if (config.UseExpr)
             map.Add((KeyExpressiveness, L.Tr("Expressiveness")), Continuous("#E573E5", ExpressivenessBaseline, ExpressivenessMin, ExpressivenessMax));
@@ -172,19 +196,10 @@ public static class DiffSingerDeclarations
             map.Add((KeyToneShift, L.Tr("Tone shift")), Continuous("#73E573", ToneShiftBaseline, ToneShiftMin, ToneShiftMax));
 
         // 实参轨（分段、真实声学单位、`_actual` key、与回显配对）：重度用户的细节修改入口，
-        //   四条**连成一块**、排在基础调教区之后 seed 之前——与上面的偏差轨一一对应、组内顺序同 Variances 表序。
+        //   四条**连成一块**、排在基础调教区之后——与上面的偏差轨一一对应、组内顺序同 Variances 表序。
         foreach (var v in Variances)
             if (v.Use(config))
                 map.Add((ActualKey(v.Key), ActualDisplay(L.Tr(v.Display))), Piecewise(v.ActualColor, v.AcousticMin, v.AcousticMax));
-
-        // seed 轨：仅当 manifest 声明对应 retake 能力时暴露（连续、基线 0、量程 [0,SeedCurveMax]）。
-        //   排在最后——三条里最不常用（换 take 是偶发动作，不是逐句调教）。
-        if (retake.Pitch)
-            map.Add((KeySeedPitch, L.Tr("Pitch seed")), Continuous("#9E9E9E", 0, 0, SeedCurveMax, randomizable: true));
-        if (retake.Variance)
-            map.Add((KeySeedVariance, L.Tr("Variance seed")), Continuous("#9E9E9E", 0, 0, SeedCurveMax, randomizable: true));
-        if (retake.Acoustic)
-            map.Add((KeySeedAcoustic, L.Tr("Timbre seed")), Continuous("#9E9E9E", 0, 0, SeedCurveMax, randomizable: true));
         return map;
     }
 
