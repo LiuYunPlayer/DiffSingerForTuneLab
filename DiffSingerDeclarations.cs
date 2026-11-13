@@ -35,12 +35,11 @@ public static class DiffSingerDeclarations
     // seed 轨归一化为 [0,1]（最通用刻度，别的 retake 引擎天然兼容、撞键也不越界）；
     //   合成期 round(v·uint.MaxValue) 放大到 uint32 喂位置寻址哈希（哈希白化 → 刻度不影响噪声质量，见 DiffSingerNoise）。
     public const double SeedCurveMax = 1;
-    public const string KeyMix = "mix_speakers";   // part 属性：说话人混合 tag 组，值 = suffix 数组（有序）
-    // 1.0 的说话人混合（键控容器，值 = {suffix: {}}）。tag 换新键而非原键改形状（宿主开发文档 §5.2「声明里的闭包与字段演进」）：
-    //   旧键不再声明；其键序转成 suffix 数组，作为新键 tag 组的默认值（见 LegacyMixDefault）——1.0 工程打开即显示原选择，
-    //   用户一改就写进新键、旧值从此不起作用。
-    public const string KeyMixLegacy = "speaker_mix";
-    public const string KeyMixPrefix = "mix:";     // 说话人混合自动化轨 key 前缀：mix:<suffix>
+    // 1.0 的说话人混合 = part 属性 speaker_mix（键控容器，条目键 = suffix）+ 每人一条自动化轨 mix:<suffix>。现在改由叠层画布
+    //   （SpeakerMixCanvas）编辑：容器不再声明（属性整个传给合成，不声明也读得到），只读来作画布的默认值；mix: 轨只在画布没设过、
+    //   轨上有内容时声明成只传值的空壳（没有任何控件）——合成只带已声明的轨，不声明就听不到 1.0 工程原来的混合。画布一设就不再声明。
+    public const string KeyMix = "speaker_mix";
+    public const string KeyMixPrefix = "mix:";
     // —— 音素混合（帧级包络，N 槽；与说话人混合正交）。需重导出模型带 tokens_b/blend/encoder_out_b 输入，
     //   无该输入的老库合成期 HasInput gating 静默忽略。键按槽号 1..N（SlotKey），槽号即张量行 = 号-1——
     public const string KeyMixSlots = "phoneme_mix_slots";        // part 属性：音素混合槽数 N（0=关；N=槽 1..N）
@@ -135,15 +134,15 @@ public static class DiffSingerDeclarations
     // 音素混合能力（manifest phoneme_mix；legacy/未重导出 → false ⇒ 不暴露任何音素混合 UI）。
     public static bool HasPhonemeMix(PartContext pc) => pc.Resolved.Manifest?.PhonemeMix ?? false;
 
-    // —— 自动化轨（可编辑曲线）= 固定轨 + 已启用的说话人混合轨 ——
-    //   mixSelection = 已选混合说话人（多选时为各 part 的并集，见 MixSelection）；partProperties 只供槽数等标量。
+    // —— 自动化轨（可编辑曲线）= 固定轨 + 1.0 说话人混合轨（只为合成照旧读到，见 KeyMix）——
+    //   legacyMix = 还要照旧声明的 1.0 mix 轨（见 LegacyMixTracks）；partProperties 只供槽数等标量。
     public static OrderedMap<PropertyKey, AutomationConfig> BuildAutomationConfigs(
-        PartContext pc, PropertyObject partProperties, IReadOnlyList<string> mixSelection)
+        PartContext pc, PropertyObject partProperties, IReadOnlyList<string> legacyMix)
     {
         var map = BuildFixedAutomationConfigs(pc.Config, RetakeOf(pc.Resolved));
         var set = SpeakerSet.Compute(pc.Resolved);
-        foreach (var (suffix, display, color) in SelectedMixTracks(set, mixSelection))
-            map.Add((KeyMixPrefix + suffix, display), Continuous(color, 0, 0, 1));   // 混合权重归一化 [0,1]（0=不混入）
+        foreach (var (suffix, display, _) in SelectedMixTracks(set, legacyMix))
+            map.Add((KeyMixPrefix + suffix, display), AutomationConfig.Create().WithDefault(0));   // 只传值：1.0 的基线 0；不量化，合成侧自钳 [0,1]
         // 音素混合比例包络：按槽数 N 生成 phoneme_mix:1..N（逐帧 [0,1]、基线 0）。仅能力声库暴露；目标音素在 per-phoneme 面板设。
         //   逐音素画布（参数面板）已能代替它：没加点的音素才跟随这条曲线，且画布会把它画出来。所以照常声明（老工程数据照常生效）
         //   但默认不在标签栏显示，用户要用时在标签栏右键勾上。
@@ -195,7 +194,7 @@ public static class DiffSingerDeclarations
         return map;
     }
 
-    // 已启用混合的说话人 (suffix, 显示名, 稳定配色)：按 selection 的顺序（= 用户在 tag 组里排的顺序，轨的呈现序随之），
+    // 已启用混合的说话人 (suffix, 显示名, 稳定配色)：按 selection 的顺序（轨的呈现序随之），
     //   跳过默认 speaker 与本包没有的 suffix（换了模型/旧数据）。配色仍按说话人在集合里的固定索引轮转
     //  （manifest voice 自带 color 则优先）——调序不换色。
     public static IEnumerable<(string Suffix, string Display, string Color)> SelectedMixTracks(SpeakerSet set, IReadOnlyList<string> selection)
@@ -216,48 +215,27 @@ public static class DiffSingerDeclarations
         }
     }
 
-    // 一个 part 的已选混合说话人（有序、去重）：新键存了数组就只看它（非字符串元素跳过）；没存则用 1.0 旧键转换来的默认值——
-    //   与 tag 组此刻显示的一致（宿主未设时显示声明的默认值）。
-    public static List<string> MixSelection(PropertyObject partProperties)
+    // 可混入的音色 (suffix, 显示名, 稳定配色)：同包暴露 voice 除默认，配色口径同 SelectedMixTracks。
+    public static IEnumerable<(string Suffix, string Display, string Color)> MixCandidates(SpeakerSet set)
     {
-        if (!partProperties.GetValue(KeyMix, PropertyValue.Null).ToArray(out var array))
-            return LegacyMixKeys(partProperties);
-        var result = new List<string>();
-        foreach (var v in array)
-            if (v.ToString(out var s) && !result.Contains(s))
-                result.Add(s);
-        return result;
-    }
-
-    static List<string> LegacyMixKeys(PropertyObject partProperties)
-        => partProperties.GetObject(KeyMixLegacy).Map.Select(kvp => kvp.Key).ToList();
-
-    // 新键 tag 组的默认值 = 旧键转换结果；多选时各 part 转换结果不一致则回到原本的默认值（空）——同 §5.2 的口径，
-    //   不拿某一个 part 的旧值去冒充全体。
-    public static List<string> LegacyMixDefault(IEnumerable<PropertyObject> parts)
-    {
-        List<string>? common = null;
-        foreach (var part in parts)
+        for (int i = 0; i < set.Options.Count; i++)
         {
-            var keys = LegacyMixKeys(part);
-            if (common == null)
-                common = keys;
-            else if (!common.SequenceEqual(keys))
-                return [];
+            var opt = set.Options[i];
+            if (opt.Suffix != set.DefaultSuffix)
+                yield return (opt.Suffix, opt.Display, opt.Color ?? MixColors[i % MixColors.Length]);
         }
-        return common ?? [];
     }
 
-    // 多选：各 part 选择集的并集（首见序）。不能读合并后的属性——数组按位置合并，["A","B"] 与 ["B"] 会合成逐位 Multiple，
-    //   丢掉集合语义；并集也正是宿主 tag 组多选时的显示口径（部分 part 才有的 tag 半透明显示）。
-    public static List<string> MixSelection(IEnumerable<PropertyObject> parts)
+    // 1.0 的已选混合说话人（容器键序 = 用户加入的顺序）。
+    public static List<string> LegacyMixSelection(PropertyObject partProperties)
+        => partProperties.GetObject(KeyMix).Map.Select(kvp => kvp.Key).ToList();
+
+    // 还要照旧声明的 1.0 mix 轨：叠层画布没设过（或值形状不对）时，1.0 已选、轨上有内容的那些；画布一设就没有了。
+    public static List<string> LegacyMixTracks(IVoiceSynthesisPartView part)
     {
-        var result = new List<string>();
-        foreach (var part in parts)
-            foreach (var s in MixSelection(part))
-                if (!result.Contains(s))
-                    result.Add(s);
-        return result;
+        if (part.TimelineCanvases.TryGetValue(SpeakerMixCanvas.Id, out var value) && SpeakerMixCanvas.Read(value) != null)
+            return [];
+        return LegacyMixSelection(part.PartProperties).Where(s => part.Automations.ContainsKey(KeyMixPrefix + s)).ToList();
     }
 
     // 只读回显轨：仅当声学接受该量为输入且方差器能产基线时——显示实参（预测 → 偏差轨叠加 → 实参轨覆盖后的值）。
@@ -272,9 +250,8 @@ public static class DiffSingerDeclarations
         return map;
     }
 
-    // part 级面板：manifest 暴露 model/version 下拉；legacy 暴露 speaker 下拉；两者皆可有混音容器 + 默认语言。
-    //   mixDefault = 说话人混合 tag 组的默认值（1.0 旧值转换而来，见 LegacyMixDefault）。
-    public static ObjectConfig BuildPartConfig(PartContext pc, PropertyObject mergedProps, IReadOnlyList<string> mixDefault)
+    // part 级面板：manifest 暴露 model/version 下拉 + 默认语言 + 音素混合槽数（说话人混合在参数面板的叠层画布里，见 KeyMix）。
+    public static ObjectConfig BuildPartConfig(PartContext pc, PropertyObject mergedProps)
     {
         var properties = new OrderedMap<PropertyKey, IControllerConfig>();
         var registry = pc.Registry;
@@ -299,11 +276,6 @@ public static class DiffSingerDeclarations
         if (HasLanguageChoice(pc))
             properties.Add((KeyLanguage, L.Tr("Language")), LanguageCombo(EffectiveLanguages(pc), DefaultLanguageId(pc.Config, pc.Resolved)));
 
-        // 说话人混合容器：候选 = 同包暴露 voice 中除当前 voice 外的（legacy 即旧 speaker 下拉里的其他人）。
-        var set = SpeakerSet.Compute(pc.Resolved);
-        if (set.Options.Any(o => o.Suffix != set.DefaultSuffix))
-            properties.Add((KeyMix, L.Tr("Speaker mix")), BuildSpeakerMixConfig(set, mixDefault));
-
         // 音素混合槽数（仅能力声库暴露）：0=关；调到 N → 自动化面板出 N 条 phoneme_mix:k 曲线、每个音素出 N 组目标音素/语言。
         if (HasPhonemeMix(pc))
             properties.Add((KeyMixSlots, L.Tr("Phoneme mix slots")),
@@ -311,15 +283,6 @@ public static class DiffSingerDeclarations
 
         return ObjectConfig.Create(properties);
     }
-
-    // 说话人混合 tag 组：候选 = 同包暴露 voice 除默认（值 suffix、显示 voice 名）；默认值 = 1.0 旧值转换结果。
-    //   默认值里本包没有的 suffix 照样保留——宿主显示为候选外的琥珀色，不替用户删。
-    static TagConfig BuildSpeakerMixConfig(SpeakerSet set, IReadOnlyList<string> mixDefault)
-        => TagConfig.Create(set.Options
-                .Where(o => o.Suffix != set.DefaultSuffix)
-                .Select(o => new TagItem(PropertyValue.Create(o.Suffix), o.Display))
-                .ToList())
-            .WithDefault(mixDefault.Select(PropertyValue.Create).ToList());
 
     // note 级面板：多语言暴露 per-note 语言覆盖；默认值取 part 当前默认语言。
     public static ObjectConfig BuildNoteConfig(PartContext pc, IVoiceSynthesisNotePropertyContext context)

@@ -122,21 +122,37 @@ identical, and wherever you drew on the *actual* track, that is precisely the va
 | **Expressiveness** | pitch predictor exports `expr` | `1` = the model's own pitch contour, `0` = stick to the written notes. |
 | **Tone shift** | pitch-controllable vocoder | Semitones. The pitch you hear stays put; timbre is taken from another register — "sing this note with the voice of a higher / lower range". |
 | **Pitch / Variance / Timbre seed** | `retake` declared in `tunelab.yaml` (§5) | Which *take*, per frame. `0` = keep the original take; anything you paint = re-roll just those frames. The seed is an identity, not an amount — `0.4` is not "more" than `0.3`, it is a different take. Values live in the project file, so a take survives closing and reopening. |
-| **Speaker mix** | more than one singer exposed | One track per singer picked in the part's **Speaker mix** tags (`mix:<singer>`), in the order of the tags. Per-frame weights are normalized. |
 | **Global phoneme mix** | `phoneme_mix` declared (§6) | Part-wide phoneme mix amount curve, hidden from the tab bar by default — see §6. |
 
 ### 4.3 Part / note / phoneme properties
 
 - **Part**: Model and Version dropdowns (only when the model declares more than one), default Language,
-  the Speaker mix tags, and the Phoneme mix slot count.
-  - `mix_speakers` value: an ordered array of singer ids, e.g. `["Rin", "Len"]` (ids as listed for this field).
-    Order only sets the order of the mix tracks.
-  - Projects from 1.0 kept their picks in `speaker_mix`, an object keyed by singer (`{"Rin": {}, "Len": {}}`).
-    Those still work: they become the tags' starting value, so an old project opens with the singers it had picked;
-    once you edit the tags, the tags win.
+  and the Phoneme mix slot count.
 - **Note**: Language override.
 - **Phoneme**: Language override, plus the phoneme mix — one summary row with an edit button per slot; the canvas
   itself lives in the parameter panel (§6).
+
+### 4.4 Speaker mix
+
+When more than one singer is exposed, the parameter panel has a **Speaker mix** canvas:
+
+- Each mixed-in singer is a layer, stacked bottom to top; a layer's thickness at a moment is its weight. The space left
+  at the top is the original singer.
+- **+** at the top left adds a singer (at the bottom, thickness 0); the × on a legend chip removes that layer (its share
+  goes back to the original singer).
+- Double-click empty space to add a column of points at that moment. All layers share these columns and blend linearly
+  between them, so lines never cross.
+- Drag a point vertically: it first takes space from the layer above, then pushes the neighbouring line once it touches
+  it; drag horizontally to move the whole column. Where several lines sit on one point, dragging up takes the top one and
+  dragging down the bottom one. Right-click a point to delete its column.
+
+The value lives in the part's timeline canvas `speaker_mix_stack`:
+`{"speakers": ["Rin", "Len"], "columns": [[tick, 0.2, 0.1], ...]}` — `speakers` bottom to top, each column = a tick
+within the part plus each layer's weight (summing to at most 1).
+
+Projects from 1.0 (singers picked in `speaker_mix`, one `mix:<singer>` curve each) still work: until you touch the
+canvas you hear the original mix, and the canvas shows a stack converted from the old curves (within 0.5%). The first
+edit on the canvas writes that conversion into it in full; from then on only the canvas counts.
 
 ---
 

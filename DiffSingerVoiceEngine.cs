@@ -63,10 +63,13 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
     //   单选即退化为该包全量；无选中 / 全未知 → 空声明（不抛）。
     public IReadOnlyOrderedMap<PropertyKey, AutomationConfig> GetAutomationConfigs(IVoiceSynthesisPartPropertyContext context)
     {
+        // 1.0 mix 轨按 part 各自判（画布设没设、轨上有没有内容），多选时与其它项一样取交集。
         var merged = context.Parts.Select(p => p.PartProperties).Merge();
-        var mixSelection = DiffSingerDeclarations.MixSelection(context.Parts.Select(p => p.PartProperties));
-        return CommonItems(SelectedContexts(context).Select(pc =>
-            (IReadOnlyOrderedMap<PropertyKey, AutomationConfig>)DiffSingerDeclarations.BuildAutomationConfigs(pc, merged, mixSelection)));
+        return CommonItems(context.Parts
+            .Select(p => (Pc: Resolve(p.VoiceId, p.PartProperties), Part: p))
+            .Where(x => x.Pc != null)
+            .Select(x => (IReadOnlyOrderedMap<PropertyKey, AutomationConfig>)DiffSingerDeclarations.BuildAutomationConfigs(
+                x.Pc!, merged, DiffSingerDeclarations.LegacyMixTracks(x.Part))));
     }
 
     public IReadOnlyOrderedMap<PropertyKey, AutomationConfig> GetSynthesizedParameterConfigs(IVoiceSynthesisPartPropertyContext context)
@@ -76,8 +79,7 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
     public ObjectConfig GetPartPropertyConfig(IVoiceSynthesisPartPropertyContext context)
     {
         var merged = context.Parts.Select(p => p.PartProperties).Merge();
-        var mixDefault = DiffSingerDeclarations.LegacyMixDefault(context.Parts.Select(p => p.PartProperties));
-        return ObjectConfig.Create(CommonItems(SelectedContexts(context).Select(pc => DiffSingerDeclarations.BuildPartConfig(pc, merged, mixDefault).Properties)));
+        return ObjectConfig.Create(CommonItems(SelectedContexts(context).Select(pc => DiffSingerDeclarations.BuildPartConfig(pc, merged).Properties)));
     }
 
     public ObjectConfig GetNotePropertyConfig(IVoiceSynthesisNotePropertyContext context)
@@ -126,6 +128,45 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
             map.Add(slot, DiffSingerDeclarations.BuildPhonemeConfig(pc, slots, k => configs[k - 1]));
         }
         return map;
+    }
+
+    // 时间轴画布：说话人混合叠层（声库有可混入的其他音色才声明）。值从声明视图取、按值捕获进工厂；画布是 part 级的，
+    //   多选 part 时只看第一个（参数面板一次只编辑一个 part）。没设过时附上 1.0 所选的层与 mix:<suffix> 曲线的取样，画布换算成默认值。
+    public IReadOnlyOrderedMap<PropertyKey, TimelineCanvasConfig> GetTimelineCanvasConfigs(IVoiceSynthesisPartPropertyContext context)
+    {
+        var map = new OrderedMap<PropertyKey, TimelineCanvasConfig>();
+        if (context.Parts.Count == 0 || Resolve(context.Parts[0].VoiceId, context.Parts[0].PartProperties) is not { } pc)
+            return map;
+        var part = context.Parts[0];
+        var set = SpeakerSet.Compute(pc.Resolved);
+        var candidates = DiffSingerDeclarations.MixCandidates(set).ToList();
+        if (candidates.Count == 0)
+            return map;
+        var stored = part.TimelineCanvases.TryGetValue(SpeakerMixCanvas.Id, out var value) ? SpeakerMixCanvas.Read(value) : null;
+        var initial = DiffSingerDeclarations.LegacyMixSelection(part.PartProperties).Where(s => candidates.Any(c => c.Suffix == s)).ToList();
+        var legacy = new List<(string Suffix, SampledCurve Curve)>();
+        if (stored == null && part.Notes.Count > 0)
+        {
+            double start = part.Notes.Min(n => n.StartTime) - 1, end = part.Notes.Max(n => n.EndTime) + 1;
+            foreach (var suffix in initial)
+                if (SampleSpeakerMix(part, suffix, start, end) is { } curve)
+                    legacy.Add((suffix, curve));
+        }
+        string original = set.Options.FirstOrDefault(o => o.Suffix == set.DefaultSuffix)?.Display ?? L.Tr("Original voice");
+        var decor = new SpeakerMixCanvas.Decor(stored, initial, candidates, original, legacy);
+        map.Add((SpeakerMixCanvas.Id, L.Tr("Speaker mix")), SpeakerMixCanvas.CreateConfig(decor));
+        return map;
+    }
+
+    // 旧的说话人混合曲线 mix:<suffix> 在整个 part 的音符范围内按 10ms 取样（至多 20000 点）；没有这条轨 → null。
+    static SampledCurve? SampleSpeakerMix(IVoiceSynthesisPartView part, string suffix, double start, double end)
+    {
+        if (!part.Automations.TryGetValue(DiffSingerDeclarations.KeyMixPrefix + suffix, out var evaluator))
+            return null;
+        int n = Math.Clamp((int)Math.Ceiling((end - start) / 0.01) + 1, 2, 20000);
+        double step = (end - start) / (n - 1);
+        var positions = Enumerable.Range(0, n).Select(i => start + step * i).ToArray();
+        return new SampledCurve(start, step, evaluator.Evaluate(positions).Select(v => double.IsNaN(v) ? 0f : (float)Math.Clamp(v, 0, 1)).ToArray());
     }
 
     // part 曲线「音素混合 k」在时间窗内按 5ms 均匀取样（全局秒，与合成采样同轴），未设包络时作画布背景；没有这条轨 → null。

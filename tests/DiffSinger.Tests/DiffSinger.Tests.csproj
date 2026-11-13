@@ -24,6 +24,7 @@
     <Compile Include="..\..\VoicingDomainCodec.cs" />
     <Compile Include="..\..\PhonemeMixEnvelopeCurve.cs" />
     <Compile Include="..\..\SampledCurve.cs" />
+    <Compile Include="..\..\SpeakerMixStack.cs" />
   </ItemGroup>
 
 </Project>

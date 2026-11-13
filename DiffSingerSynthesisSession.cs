@@ -254,10 +254,22 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         //   （speaker_mix 容器已选键），未选的 speaker 此处自然跳过、不参与混合。
         var frameTimes = new double[nFrames];
         for (int f = 0; f < nFrames; f++) frameTimes[f] = renderStart + (f + 0.5) * frameSec;
+        //   说话人混合叠层画布设过值时以它为准（各层权重已规整、和 ≤ 1，余量归原音色），旧的 mix:<suffix> 曲线不再参与。
         var mixTracks = new List<(string Suffix, double[] Sampled)>();
-        foreach (var (key, suffix) in SpeakerMixTracks(speakerSet))
-            if (snapshot.Automations.TryGetValue(key, out var mixAuto))
-                mixTracks.Add((suffix, mixAuto.Evaluator.Evaluate(frameTimes)));
+        if (snapshot.TimelineCanvases.TryGetValue(SpeakerMixCanvas.Id, out var stackCanvas) && SpeakerMixCanvas.Read(stackCanvas.Value) is { } stack)
+        {
+            var frameTicks = stackCanvas.TimeConverter.ToTicks(frameTimes);
+            var weights = frameTicks.Select(stack.WeightsAt).ToArray();
+            for (int i = 0; i < stack.Speakers.Count; i++)
+                if (speakerSet.Options.Any(o => o.Suffix == stack.Speakers[i]))
+                    mixTracks.Add((stack.Speakers[i], weights.Select(w => w[i]).ToArray()));
+        }
+        else
+        {
+            foreach (var (key, suffix) in SpeakerMixTracks(speakerSet))
+                if (snapshot.Automations.TryGetValue(key, out var mixAuto))
+                    mixTracks.Add((suffix, mixAuto.Evaluator.Evaluate(frameTimes)));
+        }
         var speakerMix = DiffSingerSpeakerMix.Create(Suffix(speaker), mixTracks, nFrames);
 
         // pitch / variance 的 seed 自动化轨 → 逐帧 seed：归一化 [0,1] 放大到 uint32（哈希白化，刻度不影响质量）。
@@ -824,6 +836,7 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         mContext.PitchDeviation.RangeModified.Unsubscribe(OnRangeModified);
         foreach (var automation in mSubscriptions.Values)
             automation.RangeModified.Unsubscribe(OnRangeModified);
+        mStackSubscription?.RangeModified.Unsubscribe(OnRangeModified);
         mContext.Committed.Unsubscribe(OnCommitted);
         foreach (var piece in mPieces)
             piece.Segment?.Dispose();
@@ -939,7 +952,18 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
                 mSubscriptions[key].RangeModified.Unsubscribe(OnRangeModified);
                 mSubscriptions.Remove(key);
             }
+
+        // 说话人混合叠层画布：同样只订宿主当前声明了的那一个（声库没有可混入的音色时不声明）。
+        var stack = mContext.TimelineCanvases.TryGetValue(SpeakerMixCanvas.Id, out var canvas) ? canvas : null;
+        if (!ReferenceEquals(stack, mStackSubscription))
+        {
+            mStackSubscription?.RangeModified.Unsubscribe(OnRangeModified);
+            stack?.RangeModified.Subscribe(OnRangeModified);
+            mStackSubscription = stack;
+        }
     }
+
+    ISynthesisTimelineCanvas? mStackSubscription;
 
     void OnCommitted()
     {
