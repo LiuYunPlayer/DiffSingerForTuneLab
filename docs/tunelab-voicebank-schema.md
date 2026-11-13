@@ -163,7 +163,7 @@ voices:                         # 可选：出现 = 白名单；缺失 = 退化�
 | `version_label_i18n` | map<locale,string> | ✗ | 回退 `version_label` | 版本标签本地化 |
 | `released` | ISO 日期，可右截断 | ✗ | 无（视作最旧；并列→ model id 兜底） | 跨模型排序键。`YYYY`/`YYYY-MM`/`YYYY-MM-DD`，月/日两位零填充，缺省段补 `-01` 后比较 |
 | `retake.{acoustic,pitch,variance}` | bool | ✗ | `false` | 是否暴露对应 seed 轨 |
-| `phoneme_mix` | bool | ✗ | `false` | 是否暴露帧级音素混合 UI（槽数 + 逐音素目标 + 比例曲线，见 §7） |
+| `phoneme_mix` | bool | ✗ | `false` | 是否暴露帧级音素混合 UI（逐音素叠层画布，见 §7） |
 | `languages` | map | ✗ | dsconfig 全部语言、显示=裸 id | 语言显示叠加层 |
 | `languages.default` | string | ✗ | dsconfig languages 首项 | 模型级默认语言 |
 | `languages.expose` | list | ✗ | dsconfig 全部语言 | 出现即白名单 + 排序 |
@@ -221,7 +221,7 @@ retake 能力取决于模型 ONNX 是否用 fork 版重导出（把初始噪声�
 
 帧级音素混合（让发音在音素间随时间渐变）要求 **acoustic + pitch + variance 三个模型都重导出**、带动态槽输入：acoustic 与共享 linguistic 的 `tokens_b`/`blend`、pitch/variance role 的 `encoder_out_b`/`blend`（详见 [phoneme-mix-export-contract.md](phoneme-mix-export-contract.md)）。三者是**一套**（要么全导出、要么都没有），故用**单个** `phoneme_mix` bool 声明（不像 retake 分三位）。
 
-声明 `phoneme_mix: true` 才暴露音素混合 UI：part 属性「音素混合槽数」`phoneme_mix_slots`（0=关，N=槽 1..N）+ 逐音素 `mix_phoneme:k`/`mix_phoneme_lang:k`（目标音素/语言）+ 自动化轨 `phoneme_mix:k`（逐帧比例包络）。缺省 `false` ⇒ 老库/未重导出的库**完全不显示**任何相关控件。
+声明 `phoneme_mix: true` 才暴露音素混合 UI：逐音素一块叠层画布 `phoneme_mix_stack`（各层 = 目标音素 + 语言，层厚 = 混向它的比例；1.0 的槽数 / 逐音素目标 / part 曲线只读兼容）。缺省 `false` ⇒ 老库/未重导出的库**完全不显示**任何相关控件。
 
 **为什么和 retake 一样靠声明**：同 §7.1——自动探测需创建 `InferenceSession`（合成期才付的重成本），且探测后反写落盘越权。合成期 `HasInput` 静默兜底：声明 true 但模型实际无这些输入 → 该次合成按无混合处理，不写任何东西。
 

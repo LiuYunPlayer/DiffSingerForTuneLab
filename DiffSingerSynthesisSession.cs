@@ -230,11 +230,12 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
             : (config.Speakers.Count > 0 ? config.Speakers[0] : string.Empty);
         var noteLang = notes.Select(nt => nt.Properties.GetString(KeyLanguage, partLang)).ToArray();
 
-        // —— Phonemizer：歌词 → 音素时间线（绝对秒、含前置辅音越界）；mixSlots 决定逐音素读几组混合目标（仅能力声库）——
-        int mixSlots = HasPhonemeMix(pc) ? MixSlots(snapshot.PartProperties) : 0;
+        // —— Phonemizer：歌词 → 音素时间线（绝对秒、含前置辅音越界）；能力声库逐音素读混合目标（1.0 数据按 part 槽数读）——
+        bool phonemeMix = HasPhonemeMix(pc);
+        int legacySlots = phonemeMix ? MixSlots(snapshot.PartProperties) : 0;
         var durPred = models.GetPredictor("dsdur");
         var phones = durPred != null
-            ? DiffSingerPhonemizer.Phonemize(durPred, notes, noteLang, speaker, hop, sr, mTensorCache, mixSlots)
+            ? DiffSingerPhonemizer.Phonemize(durPred, notes, noteLang, speaker, hop, sr, mTensorCache, phonemeMix, legacySlots)
             : FallbackPhonemes(models, notes, noteLang);   // 无 dur 预测器：每 note 一元音兜底
         if (phones.Count == 0)
             return null;
@@ -260,9 +261,9 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         {
             var frameTicks = stackCanvas.TimeConverter.ToTicks(frameTimes);
             var weights = frameTicks.Select(stack.WeightsAt).ToArray();
-            for (int i = 0; i < stack.Speakers.Count; i++)
-                if (speakerSet.Options.Any(o => o.Suffix == stack.Speakers[i]))
-                    mixTracks.Add((stack.Speakers[i], weights.Select(w => w[i]).ToArray()));
+            for (int i = 0; i < stack.Layers.Count; i++)
+                if (speakerSet.Options.Any(o => o.Suffix == stack.Layers[i]))
+                    mixTracks.Add((stack.Layers[i], weights.Select(w => w[i]).ToArray()));
         }
         else
         {
@@ -325,42 +326,45 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
             langs[i + 1] = models.TryGetLanguage(PhonemeLang(phones[i].Symbol), out var lid) ? lid : 0;
         }
 
-        // —— 音素混合（帧级包络，N 槽）→ tokens_b [S,nTokens]（各槽目标音素流）+ blend [S,nFrames]（各槽逐帧比例）——
-        //   槽 k(1..N) → 张量行 r=k-1；tokens_b[r]=base 换该槽目标；blend[r,f]=phoneme_mix:k 逐帧采样（设了音素内包络的音素改用包络），逐帧归一 Σ≤1（凸）。
-        //   N=0 时喂 1 行 no-op(base + 全 0)满足模型必需输入。blendRows 归一后与 pitch/variance 共用（同帧时间线）。
-        //   非目标 token 的 tokens_b=base ⇒ 该帧混合无效（无须逐 token 置 0）。老库无 tokens_b/blend 时 HasInput gating 静默跳过。
-        int mixRows = Math.Max(1, mixSlots);
+        // —— 音素混合（帧级）→ tokens_b [S,nTokens]（各行目标音素流）+ blend [S,nFrames]（各行逐帧比例）——
+        //   行 r：tokens_b[r] = base 换各音素第 r 层的目标；blend[r,f] 逐帧比例，逐帧归一 Σ≤1（凸）。
+        //   · 存了新值（叠层）的音素：第 r 层 → 行 r，比例按帧中心在音素内的相对位置从叠层的列取（叠层本身已规整）。
+        //   · 其余帧：1.0 数据——槽 k → 行 k-1，比例 = part 曲线 phoneme_mix:k 逐帧采样。1.0 时这些曲线作用于所有帧
+        //     （编码器带上下文，没设目标的音素附近也会受影响），保持原样才与 1.0 逐位一致；转成新值的音素里不再用它们。
+        //   S = max(1.0 槽数, 各音素层数, 1)；无混合时喂 1 行 no-op(base + 全 0)满足模型必需输入。
+        //   blendRows 归一后与 pitch/variance 共用（同帧时间线）。非目标 token 的 tokens_b=base ⇒ 该帧混合无效。
+        //   老库无 tokens_b/blend 时 HasInput gating 静默跳过。
+        int mixRows = Math.Max(1, Math.Max(legacySlots, phones.Max(ph => ph.MixColumns != null ? ph.MixSymbols?.Length ?? 0 : 0)));
         var mixTokensB = new long[mixRows][];
         var blendRows = new float[mixRows][];
         for (int r = 0; r < mixRows; r++)
         {
             var tb = (long[])tokens.Clone();
             var br = new float[nFrames];
-            if (r < mixSlots)   // 真实槽（r<N）
+            for (int i = 0; i < phones.Count; i++)
             {
-                for (int i = 0; i < phones.Count; i++)
+                var sym = phones[i].MixSymbols is { } ms && r < ms.Length ? ms[r] : null;
+                if (!string.IsNullOrEmpty(sym) && models.TryGetPhoneme(sym, out _))
+                    tb[i + 1] = AcousticToken(models, sym);
+            }
+            if (r < legacySlots && snapshot.Automations.TryGetValue(SlotKey(KeyMixCurve, r + 1), out var auto))
+            {
+                var sampled = auto.Evaluator.Evaluate(frameTimes);
+                for (int f = 0; f < nFrames; f++)
+                    br[f] = (float)Math.Clamp(double.IsNaN(sampled[f]) ? 0 : sampled[f], 0, 1);
+            }
+            // 叠层：在该音素的帧内取代曲线。音素 i = token i+1，帧区间由 durations 累积得出（与 tokens / blend 同一帧布局）。
+            int phoneFrame = durations[0];
+            for (int i = 0; i < phones.Count; i++)
+            {
+                int len = durations[i + 1];
+                if (phones[i].MixColumns is { } columns)
                 {
-                    var sym = phones[i].MixSymbols is { } ms && r < ms.Length ? ms[r] : null;
-                    if (!string.IsNullOrEmpty(sym) && models.TryGetPhoneme(sym, out _))
-                        tb[i + 1] = AcousticToken(models, sym);
+                    int layers = phones[i].MixSymbols?.Length ?? 0;
+                    for (int f = 0; f < len; f++)
+                        br[phoneFrame + f] = r < layers ? (float)MixStack.WeightsAt(columns, layers, (f + 0.5) / len)[r] : 0;
                 }
-                if (snapshot.Automations.TryGetValue(SlotKey(KeyMixCurve, r + 1), out var auto))
-                {
-                    var sampled = auto.Evaluator.Evaluate(frameTimes);
-                    for (int f = 0; f < nFrames; f++)
-                        br[f] = (float)Math.Clamp(double.IsNaN(sampled[f]) ? 0 : sampled[f], 0, 1);
-                }
-                // 音素内包络（per-phoneme 画布，设了的音素）：在该音素的帧内取代曲线；按帧中心在音素内的相对位置采样。
-                //   音素 i = token i+1，帧区间由 durations 累积得出（与 tokens / blend 同一帧布局）。
-                int phoneFrame = durations[0];
-                for (int i = 0; i < phones.Count; i++)
-                {
-                    int len = durations[i + 1];
-                    if (phones[i].MixEnvelopes is { } envs && r < envs.Length && envs[r] is { } env)
-                        for (int f = 0; f < len; f++)
-                            br[phoneFrame + f] = PhonemeMixEnvelopeCurve.Sample(env, (f + 0.5) / len);
-                    phoneFrame += len;
-                }
+                phoneFrame += len;
             }
             mixTokensB[r] = tb;
             blendRows[r] = br;

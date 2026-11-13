@@ -40,20 +40,18 @@ public static class DiffSingerDeclarations
     //   轨上有内容时声明成只传值的空壳（没有任何控件）——合成只带已声明的轨，不声明就听不到 1.0 工程原来的混合。画布一设就不再声明。
     public const string KeyMix = "speaker_mix";
     public const string KeyMixPrefix = "mix:";
-    // —— 音素混合（帧级包络，N 槽；与说话人混合正交）。需重导出模型带 tokens_b/blend/encoder_out_b 输入，
-    //   无该输入的老库合成期 HasInput gating 静默忽略。键按槽号 1..N（SlotKey），槽号即张量行 = 号-1——
-    public const string KeyMixSlots = "phoneme_mix_slots";        // part 属性：音素混合槽数 N（0=关；N=槽 1..N）
-    // 1.0 的 per-phoneme 平铺键（不再声明，只为兼容读取，见 PhonemeMixLayers）：目标音素 mix_phoneme:k / 目标语言 mix_phoneme_lang:k。
-    //   现在的 per-phoneme 存储是数组 PhonemeMixLayers.KeyMixes。
+    // —— 音素混合（帧级，与说话人混合正交）。需重导出模型带 tokens_b/blend/encoder_out_b 输入，
+    //   无该输入的老库合成期 HasInput gating 静默忽略。现在每个音素一块叠层画布（PhonemeMixStore.Key）。
+    //   以下都是 1.0 的数据，不再声明任何控件，只为兼容读取（见 PhonemeMixStore）：part 属性槽数 N、各音素的平铺键
+    //   目标音素 mix_phoneme:k / 目标语言 mix_phoneme_lang:k、part 级比例曲线 phoneme_mix:k（槽号 k 即张量行 k-1）。
+    public const string KeyMixSlots = "phoneme_mix_slots";
     public const string KeyMixPhoneme = "mix_phoneme";
     public const string KeyMixLanguage = "mix_phoneme_lang";
-    public const string KeyMixCurve = "phoneme_mix";              // part 级前缀：比例包络曲线 [0,1] → phoneme_mix:k
-    public const int MaxMixSlots = 8;                             // 槽数上限（UI 理智值；模型动态支持任意 N）
+    public const string KeyMixCurve = "phoneme_mix";
+    public const int MaxMixSlots = 8;                             // 1.0 槽数上限
 
     // 槽键：base:k（k 从 1）。号 = 张量槽行 k-1。
     public static string SlotKey(string baseKey, int slot) => $"{baseKey}:{slot}";
-    // 槽显示名：仅一槽时省略序号（key 不受影响，槽数变化时同一 key 显示名会跟着变）。
-    public static string SlotDisplay(string label, int slot, int slots) => slots == 1 ? label : $"{label} {slot}";
     // 实参轨 key：<参数名>_actual。实参轨与回显轨**同用此 key**——同 Id 即宿主的「配对」判据
     //   （点亮实参轨带亮回显、右键可把回显整段烘焙成实参轨锚点，见宿主 SynthesisBake），故两侧必须一致。
     //   为什么加后缀的是实参轨而不是偏差轨：裸名 `energy` 等是**生态标准名 + 存进工程的 key**，按 §14.1/§14.2
@@ -64,7 +62,7 @@ public static class DiffSingerDeclarations
     //   key 带 `_actual` 后缀但显示名不带——宿主明文不要求配对两侧同名，
     //   故三条轨的呈现是：偏差轨「能量」、实参轨「能量：实参」、回显 chip「能量」。
     public static string ActualDisplay(string label) => string.Format(L.Tr("{0}: actual"), label);
-    // part 属性读槽数，clamp [0, MaxMixSlots]。
+    // 1.0 的槽数（part 属性），clamp [0, MaxMixSlots]。
     public static int MixSlots(PropertyObject partProperties)
         => Math.Clamp((int)Math.Round(partProperties.GetDouble(KeyMixSlots, 0)), 0, MaxMixSlots);
 
@@ -134,22 +132,18 @@ public static class DiffSingerDeclarations
     // 音素混合能力（manifest phoneme_mix；legacy/未重导出 → false ⇒ 不暴露任何音素混合 UI）。
     public static bool HasPhonemeMix(PartContext pc) => pc.Resolved.Manifest?.PhonemeMix ?? false;
 
-    // —— 自动化轨（可编辑曲线）= 固定轨 + 1.0 说话人混合轨（只为合成照旧读到，见 KeyMix）——
-    //   legacyMix = 还要照旧声明的 1.0 mix 轨（见 LegacyMixTracks）；partProperties 只供槽数等标量。
+    // —— 自动化轨（可编辑曲线）= 固定轨 + 1.0 的说话人混合轨与音素混合曲线（只传值、只为合成照旧读到，见 KeyMix / KeyMixCurve）——
+    //   legacyMix = 还要照旧声明的 1.0 mix 轨（见 LegacyMixTracks）；legacyPhonemeMix = 还要照旧声明的 1.0 音素混合槽号
+    //   （见 LegacyPhonemeMixCurves）。
     public static OrderedMap<PropertyKey, AutomationConfig> BuildAutomationConfigs(
-        PartContext pc, PropertyObject partProperties, IReadOnlyList<string> legacyMix)
+        PartContext pc, IReadOnlyList<string> legacyMix, IReadOnlyList<int> legacyPhonemeMix)
     {
         var map = BuildFixedAutomationConfigs(pc.Config, RetakeOf(pc.Resolved));
         var set = SpeakerSet.Compute(pc.Resolved);
         foreach (var (suffix, display, _) in SelectedMixTracks(set, legacyMix))
             map.Add((KeyMixPrefix + suffix, display), AutomationConfig.Create().WithDefault(0));   // 只传值：1.0 的基线 0；不量化，合成侧自钳 [0,1]
-        // 音素混合比例包络：按槽数 N 生成 phoneme_mix:1..N（逐帧 [0,1]、基线 0）。仅能力声库暴露；目标音素在 per-phoneme 面板设。
-        //   逐音素画布（参数面板）已能代替它：没加点的音素才跟随这条曲线，且画布会把它画出来。所以照常声明（老工程数据照常生效）
-        //   但默认不在标签栏显示，用户要用时在标签栏右键勾上。
-        int mixSlots = HasPhonemeMix(pc) ? MixSlots(partProperties) : 0;
-        for (int k = 1; k <= mixSlots; k++)
-            map.Add((SlotKey(KeyMixCurve, k), SlotDisplay(L.Tr("Global phoneme mix"), k, mixSlots)),
-                Continuous(MixColors[(k - 1) % MixColors.Length], 0, 0, 1).WithVisibility(ControllerVisibility.HiddenByDefault));
+        foreach (int k in legacyPhonemeMix)
+            map.Add((SlotKey(KeyMixCurve, k), SlotKey(KeyMixCurve, k)), AutomationConfig.Create().WithDefault(0));   // 只传值；合成侧自钳 [0,1]
         return map;
     }
 
@@ -238,6 +232,12 @@ public static class DiffSingerDeclarations
         return LegacyMixSelection(part.PartProperties).Where(s => part.Automations.ContainsKey(KeyMixPrefix + s)).ToList();
     }
 
+    // 还要照旧声明的 1.0 音素混合曲线（槽号）：能力声库、1.0 槽数以内、轨上有内容的。没转成新值的音素按它们合成。
+    public static List<int> LegacyPhonemeMixCurves(PartContext pc, IVoiceSynthesisPartView part)
+        => HasPhonemeMix(pc)
+            ? Enumerable.Range(1, MixSlots(part.PartProperties)).Where(k => part.Automations.ContainsKey(SlotKey(KeyMixCurve, k))).ToList()
+            : [];
+
     // 只读回显轨：仅当声学接受该量为输入且方差器能产基线时——显示实参（预测 → 偏差轨叠加 → 实参轨覆盖后的值）。
     //   key **必须**与实参轨一致（`_actual`，配对判据只认 Id）；量程一致是烘焙不出界的前提；
     //   显示名则用裸名（chip 上就叫"能量"——用户认的是物理量，"：实参"只用来标可写那条）。
@@ -250,7 +250,7 @@ public static class DiffSingerDeclarations
         return map;
     }
 
-    // part 级面板：manifest 暴露 model/version 下拉 + 默认语言 + 音素混合槽数（说话人混合在参数面板的叠层画布里，见 KeyMix）。
+    // part 级面板：manifest 暴露 model/version 下拉 + 默认语言（说话人混合、音素混合都在参数面板的叠层画布里）。
     public static ObjectConfig BuildPartConfig(PartContext pc, PropertyObject mergedProps)
     {
         var properties = new OrderedMap<PropertyKey, IControllerConfig>();
@@ -276,11 +276,6 @@ public static class DiffSingerDeclarations
         if (HasLanguageChoice(pc))
             properties.Add((KeyLanguage, L.Tr("Language")), LanguageCombo(EffectiveLanguages(pc), DefaultLanguageId(pc.Config, pc.Resolved)));
 
-        // 音素混合槽数（仅能力声库暴露）：0=关；调到 N → 自动化面板出 N 条 phoneme_mix:k 曲线、每个音素出 N 组目标音素/语言。
-        if (HasPhonemeMix(pc))
-            properties.Add((KeyMixSlots, L.Tr("Phoneme mix slots")),
-                DraggableNumberBoxConfig.Integer(0).WithRange(0, MaxMixSlots));
-
         return ObjectConfig.Create(properties);
     }
 
@@ -296,12 +291,10 @@ public static class DiffSingerDeclarations
         return ObjectConfig.Create(properties);
     }
 
-    // per-phoneme 面板：多语言时暴露 per-phoneme 语言覆盖（默认空 = 跟随 note）；按 part 槽数 N 暴露音素混合定长数组。
-    //   slots 来自 part 属性 phoneme_mix_slots；数组第 i 个元素 = 槽 i+1，一块画布同时编辑目标音素 / 语言 / 音素内包络
-    //   （值形状与 1.0 兼容见 PhonemeMixLayers）。layer：给槽号 k 返回该槽画布 config（声明时现建，带各音素的值与装饰，
-    //   见引擎 GetPhonemePropertyConfigs）。定长数组（不是可增删的列表）：第 i 个元素与 part 曲线 phoneme_mix:i+1 绑定，
-    //   长度由 part 槽数决定，用户在这里增删会让后面的槽与曲线错配。
-    public static ObjectConfig BuildPhonemeConfig(PartContext pc, int slots, Func<int, CanvasLaneConfig> layer)
+    // per-phoneme 面板：多语言时暴露 per-phoneme 语言覆盖（默认空 = 跟随 note）；能力声库暴露音素混合叠层画布 mix
+    //   （声明时现建，带本音素的值与装饰，见引擎 GetPhonemePropertyConfigs；null = 不暴露）。
+    //   画布在钢琴窗下方的参数面板里逐音素编辑，侧栏里宿主只显示「字段名 + 摘要 + 编辑按钮」；改它宿主自动钉死该 note。
+    public static ObjectConfig BuildPhonemeConfig(PartContext pc, CanvasLaneConfig? mix)
     {
         var props = new OrderedMap<PropertyKey, IControllerConfig>();
         if (HasLanguageChoice(pc))
@@ -311,20 +304,8 @@ public static class DiffSingerDeclarations
                 options.Add(new ComboBoxItem(PropertyValue.Create(id), display));
             props.Add((KeyLanguage, L.Tr("Language")), ComboBoxConfig.Create(options).WithDefault(PropertyValue.Create(string.Empty)));
         }
-        // 音素混合（帧级）：比例由本槽画布的音素内包络给，没画则由 part 级「Phoneme mix k」曲线逐帧给。
-        //   调整任一项 → 宿主自动钉死该 note；目标符号合成期按语言解析、查不到即不混。
-        //   定长数组 phoneme_mixes，每个元素是只含一块时间轴画布的对象：画布在钢琴窗下方的参数面板里逐音素编辑，
-        //   侧栏里宿主只显示「字段名 + 摘要 + 编辑按钮」。
-        if (slots > 0)
-        {
-            var elements = Enumerable.Range(1, slots)
-                .Select(k => (IControllerConfig)ObjectConfig.Create(new OrderedMap<PropertyKey, IControllerConfig>
-                {
-                    { (PhonemeMixLayers.KeyLayer, L.Tr("Phoneme mix")), layer(k) },
-                }))
-                .ToList();
-            props.Add((PhonemeMixLayers.KeyMixes, L.Tr("Phoneme mix")), ArrayConfig.Create(elements));
-        }
+        if (mix != null)
+            props.Add((PhonemeMixStore.Key, L.Tr("Phoneme mix")), mix);
         return ObjectConfig.Create(props);
     }
 

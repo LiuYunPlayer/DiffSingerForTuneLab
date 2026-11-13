@@ -53,9 +53,9 @@ phoneme_mix: true
 
 ## 3. 插件侧（已实现，供导出方对照）
 
-- part 属性「音素混合槽数」`phoneme_mix_slots`（0=关，N=槽 1..N）。
-- 键按槽号：曲线 `phoneme_mix:k`（[0,1] 逐帧包络）+ 逐音素 `mix_phoneme:k`（目标音素）/`mix_phoneme_lang:k`（语言）。**号 = 张量槽行 k−1**。
-- 逐帧**凸归一** Σ_s blend ≤ 1（多槽和>1 时按和缩放，保 base 权重≥0、不破音）。
+- 每个音素一块叠层画布 `phoneme_mix_stack`：各层 = 目标音素（+ 语言），各层比例按音素内相对位置逐帧取。**第 r 层 = 张量行 r**，行数 = 各音素层数的最大值。
+- 1.0 的数据照样读：part 属性槽数 `phoneme_mix_slots`、逐音素 `mix_phoneme:k` / `mix_phoneme_lang:k`、part 曲线 `phoneme_mix:k`（槽 k = 张量行 k−1）；没转成新值的音素按它们合成。
+- 逐帧**凸归一** Σ_s blend ≤ 1（多行和>1 时按和缩放，保 base 权重≥0、不破音）。
 - acoustic 喂 `tokens_b`/`blend`；pitch/variance 逐槽跑 linguistic 目标流得 `encoder_out_b`，喂 `encoder_out_b`/`blend`（无目标槽复用 base，等价 no-op）。
 - 目标音素按各域**自己的音素表**解析（acoustic/predictor id 空间不共享，查不到即优雅降级不混）。
 
@@ -65,4 +65,4 @@ phoneme_mix: true
 1. acoustic + pitch + variance 三个模型按 §1 重导出（动态 `n_mix` 轴；blend=0 零回归）。
 2. `tunelab.yaml` 加 `phoneme_mix: true`。
 3. 同一 checkpoint 即可，**无需重训**（纯推理期 embedding/condition 插值）。
-4. 验证：不设混合 → 与旧模型一致；设目标 + 画曲线 → 音素内 morph（三域协调）。
+4. 验证：不设混合 → 与旧模型一致；加目标层 + 加点 → 音素内 morph（三域协调）。
