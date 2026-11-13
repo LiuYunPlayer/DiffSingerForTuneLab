@@ -12,9 +12,10 @@ namespace DiffSingerForTuneLab;
 //   · 顶部条：右对齐 = 语言下拉框（按文字实际宽度，单击弹出菜单；单语言声库不显示），其左的整段 = 目标音素框
 //     （文字左对齐，悬停高亮整框，单击弹出文本框改；空时显示占位提示）。
 //   · 曲线区：包络曲线（单调 Hermite，与合成采样同一个函数）。没加点时淡淡画出 part 级「音素混合 k」曲线在本音素内的值——
-//     那正是此时生效的比例。没有目标音素时整块曲线区变暗（混合不生效）。波形由宿主画在参数面板底下，画布不再画。
+//     那正是此时生效的比例。没有目标音素时曲线改用灰色（混合不生效）——不压暗：参数面板里压暗是宿主表示「作背景」的方式，
+//     两者不能混。波形由宿主画在参数面板底下，画布不再画。
 //   · 底部条：原音素。
-// 时间轴画布（TimelineCanvasConfig，只在钢琴窗下方的参数面板里，每个音素一块；侧栏里宿主只显示摘要 + 编辑按钮）：
+// 画布 lane（CanvasLaneConfig，只在钢琴窗下方的参数面板里，每个音素一块；侧栏里宿主只显示摘要 + 编辑按钮）：
 //   整块就是音素的显示时间段，x ↔ 秒经宿主换算、逐列采样，速度变化处与合成一致。按尺寸排版——矮了先去底部条、再去顶部条，
 //   窄到目标音素与语言两框并排放不下时，顶部条收成一个按钮，单击弹菜单改目标音素 / 选语言。
 // 曲线编辑照宿主 pitch 锚点工具（PianoScrollViewOperation 的 Anchor 分支）：
@@ -38,14 +39,13 @@ public static class PhonemeMixCanvas
         public static readonly Decor None = new(null, null, null, null);
     }
 
-    // 每次声明现建（工厂很便宜）。values = 各选中音素这一槽的生效值（null = 未设）；defaultLayer = 这一槽声明的默认值
-    //   （1.0 平铺键的转换结果，各音素不一致时为 null，见 PhonemeMixLayers）。摘要（侧栏那一行）在这里按值算好；
+    // 每次声明现建（工厂很便宜）。values = 各选中音素这一槽的生效值（null = 未设；没存新值的音素已按 1.0 平铺键兜底，
+    //   见 PhonemeMixLayers.Effective——画布没有默认值，未设的兜底由插件在读值时做）。摘要（侧栏那一行）在这里按值算好；
     //   画布本身只在参数面板里、永远只对应一个音素，所以只有侧栏多选时才会有多个值。
-    public static TimelineCanvasConfig CreateConfig(Decor decor, IReadOnlyList<MixLayer?> values, MixLayer? defaultLayer)
+    public static CanvasLaneConfig CreateConfig(Decor decor, IReadOnlyList<MixLayer?> values)
     {
         var common = Common(values, out bool mixed);
-        var defaultValue = defaultLayer is { } d ? PhonemeMixLayers.Write(d) : PropertyValue.Create(PropertyObject.Empty);
-        return TimelineCanvasConfig.Create(defaultValue, host => new Canvas(host, decor, common))
+        return CanvasLaneConfig.Create(host => new Canvas(host, decor, common))
             .WithSummary(Summary(decor.Symbol, common, mixed));
     }
 
@@ -96,16 +96,13 @@ public static class PhonemeMixCanvas
         static readonly Color Purple = Color.FromArgb(255, 186, 104, 200);     // 同 MixColors 的紫：与「音素混合」曲线一家
         static readonly Color White = Color.FromRgb(255, 255, 255);
         static readonly CanvasPen GridPen = CanvasPen.Create(White.WithAlpha(28));
-        static readonly CanvasPen LinePen = CanvasPen.Create(Purple, 2);
-        static readonly CanvasPen RingPen = CanvasPen.Create(Purple);
+        static readonly Color Grey = Color.FromRgb(150, 150, 150);              // 没有目标音素（混合不生效）时的曲线色
         static readonly CanvasPen HoverRingPen = CanvasPen.Create(White);
-        static readonly CanvasPen GhostPen = CanvasPen.Create(Purple.WithAlpha(110), 1.5);
         static readonly CanvasPen PreviewPen = CanvasPen.Create(White);
         static readonly CanvasPen SelectionPen = CanvasPen.Create(Color.FromRgb(115, 194, 229));
-        static readonly CanvasBrush DotBrush = CanvasBrush.Solid(Purple);
-        static readonly CanvasBrush AreaBrush = CanvasBrush.Solid(Purple.WithAlpha(56));
         static readonly CanvasBrush TextBrush = CanvasBrush.Solid(White.WithAlpha(230));
         static readonly CanvasBrush HintBrush = CanvasBrush.Solid(White.WithAlpha(120));
+        static readonly CanvasBrush PlaceholderBrush = CanvasBrush.Solid(White.WithAlpha(170));   // 「目标」占位字：比提示亮，招人去点
         static readonly CanvasBrush BoxBrush = CanvasBrush.Solid(White.WithAlpha(38));
         static readonly CanvasBrush BoxHoverBrush = CanvasBrush.Solid(White.WithAlpha(60));
         static readonly CanvasBrush SelectionBrush = CanvasBrush.Solid(Color.FromArgb(64, 115, 194, 229));
@@ -114,7 +111,17 @@ public static class PhonemeMixCanvas
         static readonly CanvasTextStyle SmallStyle = CanvasTextStyle.Create().WithFontSize(11).WithAlignment(CanvasAlignment.LeftCenter);
         static readonly CanvasTextStyle ValueStyle = CanvasTextStyle.Create().WithFontSize(11).WithAlignment(CanvasAlignment.RightTop);
 
-        public Canvas(ITimelineCanvasHost host, Decor decor, MixLayer? value)
+        // 曲线一族的颜色：有目标音素用紫（与「全局音素混合」曲线一家），没有用灰。
+        sealed record Ink(CanvasPen Line, CanvasPen Ring, CanvasPen Ghost, CanvasBrush Dot, CanvasBrush Area)
+        {
+            public static Ink Of(Color color) => new(CanvasPen.Create(color, 2), CanvasPen.Create(color),
+                CanvasPen.Create(color.WithAlpha(110), 1.5), CanvasBrush.Solid(color), CanvasBrush.Solid(color.WithAlpha(56)));
+        }
+
+        static readonly Ink Active = Ink.Of(Purple);
+        static readonly Ink Inactive = Ink.Of(Grey);
+
+        public Canvas(ICanvasLaneHost host, Decor decor, MixLayer? value)
         {
             mHost = host;
             mDecor = decor;
@@ -165,11 +172,11 @@ public static class PhonemeMixCanvas
 
         // —— 几何 ——
 
-        // 横轴：整块就是音素的显示时间段（XToTime(0)..XToTime(Width)），x ↔ 秒一律经宿主换算（速度变化处不均匀）。
+        // 横轴：整块就是音素的显示时间段（XToSecond(0)..XToSecond(Width)），x ↔ 秒一律经宿主换算（速度变化处不均匀）。
         //   点的 t 是音素内的相对位置 0..1 = 秒在这段里的比例——与合成按帧比例取包络同一口径。
         ICanvasTimeAxis Axis => mHost.TimeAxis;
-        double SpanStart => Axis.XToTime(0);
-        double SpanEnd => Axis.XToTime(mHost.Width);
+        double SpanStart => Axis.XToSecond(0);
+        double SpanEnd => Axis.XToSecond(mHost.Width);
 
         bool ShowTop => mHost.Height >= TopMinHeight;
         bool ShowBottom => mHost.Height >= BottomMinHeight;
@@ -178,12 +185,12 @@ public static class PhonemeMixCanvas
         double CurveTop => TopH;
         double CurveBottom => Math.Max(CurveTop + 1, mHost.Height - BottomH);
 
-        double X(double t) => Axis.TimeToX(SpanStart + (SpanEnd - SpanStart) * t);
+        double X(double t) => Axis.SecondToX(SpanStart + (SpanEnd - SpanStart) * t);
 
         double TAt(double x)
         {
             double start = SpanStart, length = SpanEnd - start;
-            return length > 0 ? (Axis.XToTime(x) - start) / length : 0;
+            return length > 0 ? (Axis.XToSecond(x) - start) / length : 0;
         }
 
         double Y(double v) => CurveTop + (CurveBottom - CurveTop) * (1 - v);
@@ -250,8 +257,8 @@ public static class PhonemeMixCanvas
             }
 
             using (d.PushClip(Rect.FromLTRB(0, CurveTop - RingRadius, w, CurveBottom + RingRadius)))
-            using (d.PushOpacity(HasTarget ? 1 : 0.4))
             {
+                var ink = HasTarget ? Active : Inactive;
                 d.DrawLine(new Point(from, Y(0.5)), new Point(to, Y(0.5)), GridPen);
                 d.DrawLine(new Point(from, Y(1)), new Point(to, Y(1)), GridPen);
 
@@ -260,26 +267,26 @@ public static class PhonemeMixCanvas
                     var ghost = new List<Point>();
                     for (double x = from; ; x = Math.Min(to, x + 2))
                     {
-                        ghost.Add(new Point(x, Y(Math.Clamp(curve.ValueAt(Axis.XToTime(x)), 0, 1))));
+                        ghost.Add(new Point(x, Y(Math.Clamp(curve.ValueAt(Axis.XToSecond(x)), 0, 1))));
                         if (x >= to)
                             break;
                     }
                     if (ghost.Count >= 2)
-                        d.DrawPolyline(ghost, GhostPen);
+                        d.DrawPolyline(ghost, ink.Ghost);
                 }
 
                 var points = Points;
                 if (points.Length > 0)
                 {
                     var line = SampleLine(points, from, to);
-                    d.FillPolygon([new Point(from, Y(0)), .. line, new Point(to, Y(0))], AreaBrush);
-                    d.DrawPolyline(line, LinePen);
+                    d.FillPolygon([new Point(from, Y(0)), .. line, new Point(to, Y(0))], ink.Area);
+                    d.DrawPolyline(line, ink.Line);
                     for (int i = 0; i < points.Length; i++)
                     {
                         var center = new Point(X(points[i].T), Y(points[i].V));
-                        d.FillEllipse(center, DotRadius, DotRadius, DotBrush);
+                        d.FillEllipse(center, DotRadius, DotRadius, ink.Dot);
                         if (mSelected.Contains(i))
-                            d.StrokeEllipse(center, RingRadius, RingRadius, RingPen);
+                            d.StrokeEllipse(center, RingRadius, RingRadius, ink.Ring);
                         else if (i == mHover)
                             d.StrokeEllipse(center, RingRadius, RingRadius, HoverRingPen);
                     }
@@ -353,7 +360,7 @@ public static class PhonemeMixCanvas
                 if (HasTarget)
                     d.DrawText(Layer.Target, mTargetText, TextBrush, TargetStyle);
                 else
-                    d.DrawText(mCompactTop ? "…" : TargetPlaceholder, mTargetText, HintBrush, LabelStyle);
+                    d.DrawText(mCompactTop ? "…" : TargetPlaceholder, mTargetText, PlaceholderBrush, LabelStyle);
             }
 
             if (mLanguageRect.Width > 0 && mDecor.Languages is { } languages)
@@ -437,18 +444,25 @@ public static class PhonemeMixCanvas
 
         // —— 鼠标 ——
 
+        // 按下的归属（宿主契约：置 Handled = 这次操作归画布，不置 = 冒泡给参数面板）：顶部两个框、曲线区里的左键 / 右键归画布；
+        //   中键、曲线区外、Shift + 左键按在空白处（宿主拉范围选区）、Shift + 右键（宿主弹范围菜单）都不接。
         public void OnMouseDown(CanvasMouseButtonEvent e)
         {
             if (mMove != null || mSweep != null || mBox != null)
-                return;   // 已有操作在进行（如左键拖动中又按右键）：忽略
+            {
+                e.Handled = true;   // 已有操作在进行（如左键拖动中又按右键）：吞掉，别让外层在拖动中途起手势
+                return;
+            }
             var p = e.Position;
             if (e.Button == CanvasMouseButton.Primary && Contains(mLanguageRect, p))
             {
+                e.Handled = true;
                 PickLanguage();
                 return;
             }
             if (e.Button == CanvasMouseButton.Primary && Contains(mTargetRect, p))
             {
+                e.Handled = true;
                 if (mCompactTop)
                     ShowStripMenu();
                 else
@@ -459,6 +473,11 @@ public static class PhonemeMixCanvas
                 return;
             bool ctrl = e.Modifiers.HasFlag(CanvasModifierKeys.Ctrl);
             int hit = HitTest(p);
+            bool shift = e.Modifiers.HasFlag(CanvasModifierKeys.Shift);
+            if (shift && (e.Button == CanvasMouseButton.Secondary || hit < 0))
+                return;
+            if (e.Button is CanvasMouseButton.Primary or CanvasMouseButton.Secondary)
+                e.Handled = true;
             if (e.Button == CanvasMouseButton.Primary)
             {
                 if (mPreview != null && hit < 0)
@@ -789,7 +808,7 @@ public static class PhonemeMixCanvas
             return (points, index);
         }
 
-        readonly ITimelineCanvasHost mHost;
+        readonly ICanvasLaneHost mHost;
         readonly Decor mDecor;
         bool mCompactTop;                   // 顶部条收成了紧凑版（见 LayoutTopStrip）
         readonly MixLayer? mValue;          // 声明给的值（null = 未设）

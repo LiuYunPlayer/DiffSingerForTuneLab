@@ -209,8 +209,8 @@ Morphs a sound **between phonemes over time** — e.g. an `a` gliding smoothly t
      When a phoneme is too narrow for both, the top strip turns into one button that opens a menu for the target and language.
    - **Bottom**: this phoneme. The curve in between says how far the sound goes from the bottom one toward the top one
      (`0` = this phoneme, `1` = fully the target).
-   - A short panel drops the bottom strip first, then the top one, leaving just the curve. Without a target the canvas
-     is dimmed (this slot has no effect).
+   - A short panel drops the bottom strip first, then the top one, leaving just the curve. Without a target the curve
+     is drawn in grey (this slot has no effect).
    - In the side panel each slot is a single row: a summary (e.g. `a → i · 3 points`) and an edit button that jumps to
      this slot in the parameter panel.
 3. **When / how much** comes from one of two places:

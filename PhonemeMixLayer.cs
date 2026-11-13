@@ -24,7 +24,7 @@ public sealed record MixLayer(string Target, string Language, EnvelopePoint[]? P
 //     外面那层对象是因为画布只能作为对象成员（宿主约定），里层才是画布的值；三个成员缺省即空 / 跟随。
 //   1.0：平铺键 mix_phoneme:k（目标）/ mix_phoneme_lang:k（语言），没有包络。
 //   兼容（宿主开发文档 §5.2「声明里的闭包与字段演进」）：新键里某槽有值就用它，没有就用 1.0 平铺键转换出来的值——
-//     这也正是该槽画布声明的默认值，所以显示与合成一致；用户一改就写进新键，旧键从此对该槽不起作用。
+//     画布没有默认值，这个兜底在读值时做（Effective），显示与合成走同一个函数；用户一改就写进新键，旧键从此对该槽不起作用。
 public static class PhonemeMixLayers
 {
     public const string KeyMixes = "phoneme_mixes";   // per-phoneme 数组
@@ -93,6 +93,6 @@ public static class PhonemeMixLayers
         return k - 1 < array.Count && array[k - 1].ToObject(out var element) ? Read(element.GetObject(KeyLayer)) : null;
     }
 
-    // 生效的一槽：新键有值用新键，否则 1.0 平铺键转换（与画布声明的默认值同口径）。
+    // 生效的一槽：新键有值用新键，否则 1.0 平铺键转换（声明交给画布与合成同用这一个函数）。
     public static MixLayer? Effective(PropertyObject phoneme, int k) => Stored(phoneme, k) ?? FromLegacy(phoneme, k);
 }

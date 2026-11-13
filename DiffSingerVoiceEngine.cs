@@ -87,7 +87,8 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
     //   目标音素 / 语言 / 音素内包络，见 PhonemeMixCanvas），N = part 属性 phoneme_mix_slots。多语言 / 能力声库才有内容，否则空 map。
     //   画布的值在声明时给（宿主不读回）：逐 slot、逐槽收集各选中音素的生效值（新数组键有值用它，否则 1.0 平铺键转换），
     //   连同装饰按值捕获进画布工厂，所以有混合槽时每个 slot 现建一份 config（工厂很便宜）。
-    //   每槽画布的默认值 = 1.0 平铺键的转换结果（各音素不一致则为空），这样显示、重置、合成三者同口径（宿主文档 §5.2）。
+    //   画布没有默认值：没存新值的槽由 PhonemeMixLayers.Effective 按 1.0 平铺键兜底，显示（交给工厂）与合成同一个函数，
+    //   恢复默认 = 宿主删掉新值，又回落到旧键转换结果——显示、重置、合成三者同口径（宿主文档 §5.2）。
     //   单选音符才带音素级装饰（原音素 / 波形 / part 曲线 / 选中记忆的身份键）；多选时一个 slot 对应多个音素，不画这些。
     //   只捕获取出的值，不留存视图。
     public IReadOnlyMap<int, ObjectConfig> GetPhonemePropertyConfigs(IVoiceSynthesisNotePropertyContext context)
@@ -114,15 +115,13 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
                 symbol = members[0].Symbol;
                 keyPrefix = $"{context.Part.PartId}|{note.Id}|{slot}";   // 画布身份（记锚点选中状态用）
             }
-            var configs = new TimelineCanvasConfig[slots];
+            var configs = new CanvasLaneConfig[slots];
             for (int k = 1; k <= slots; k++)
             {
                 var values = properties.Select(p => PhonemeMixLayers.Effective(p, k)).ToList();
-                var legacy = properties.Select(p => PhonemeMixLayers.FromLegacy(p, k)).Distinct().ToList();
-                var defaultLayer = legacy.Count == 1 ? legacy[0] : null;
                 var curve = window is { } w ? SampleCurve(context.Part, k, w.Start, w.End) : null;
                 var decor = new PhonemeMixCanvas.Decor(symbol, curve, languages, keyPrefix != null ? $"{keyPrefix}|{k}" : null);
-                configs[k - 1] = PhonemeMixCanvas.CreateConfig(decor, values, defaultLayer);
+                configs[k - 1] = PhonemeMixCanvas.CreateConfig(decor, values);
             }
             map.Add(slot, DiffSingerDeclarations.BuildPhonemeConfig(pc, slots, k => configs[k - 1]));
         }

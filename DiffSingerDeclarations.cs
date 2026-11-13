@@ -150,7 +150,7 @@ public static class DiffSingerDeclarations
         int mixSlots = HasPhonemeMix(pc) ? MixSlots(partProperties) : 0;
         for (int k = 1; k <= mixSlots; k++)
             map.Add((SlotKey(KeyMixCurve, k), SlotDisplay(L.Tr("Global phoneme mix"), k, mixSlots)),
-                Continuous(MixColors[(k - 1) % MixColors.Length], 0, 0, 1).WithShownByDefault(false));
+                Continuous(MixColors[(k - 1) % MixColors.Length], 0, 0, 1).WithVisibility(ControllerVisibility.HiddenByDefault));
         return map;
     }
 
@@ -338,7 +338,7 @@ public static class DiffSingerDeclarations
     //   （值形状与 1.0 兼容见 PhonemeMixLayers）。layer：给槽号 k 返回该槽画布 config（声明时现建，带各音素的值与装饰，
     //   见引擎 GetPhonemePropertyConfigs）。定长数组（不是可增删的列表）：第 i 个元素与 part 曲线 phoneme_mix:i+1 绑定，
     //   长度由 part 槽数决定，用户在这里增删会让后面的槽与曲线错配。
-    public static ObjectConfig BuildPhonemeConfig(PartContext pc, int slots, Func<int, TimelineCanvasConfig> layer)
+    public static ObjectConfig BuildPhonemeConfig(PartContext pc, int slots, Func<int, CanvasLaneConfig> layer)
     {
         var props = new OrderedMap<PropertyKey, IControllerConfig>();
         if (HasLanguageChoice(pc))
