@@ -104,7 +104,7 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
         bool single = context.Notes.Count == 1;
         foreach (int slot in context.Notes.UnionSlots())
         {
-            CanvasLaneConfig? mix = null;
+            TimelineCanvasConfig? mix = null;
             if (phonemeMix)
             {
                 var members = context.Notes.Select(n => n.PhonemeAt(slot)).OfType<IVoiceSynthesisPhonemeView>().ToList();
@@ -132,12 +132,12 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
         return map;
     }
 
-    // 时间轴画布：说话人混合叠层（声库有可混入的其他音色才声明）、重摇（声库声明了任一类 retake 才声明）。值从声明视图取、
+    // 时间轴 lane 画布：说话人混合叠层（声库有可混入的其他音色才声明）、重录（声库声明了任一类 retake 才声明）。值从声明视图取、
     //   按值捕获进工厂；画布是 part 级的，多选 part 时只看第一个（参数面板一次只编辑一个 part）。附上 1.0 的数据——
     //   混合：没设过时所选的层与 mix:<suffix> 曲线的取样，画布换算成默认值；重摇：种子曲线的逐点 seed，画布画成"旧 take"底子。
-    public IReadOnlyOrderedMap<PropertyKey, TimelineCanvasConfig> GetTimelineCanvasConfigs(IVoiceSynthesisPartPropertyContext context)
+    public IReadOnlyOrderedMap<PropertyKey, TimelineLaneCanvasConfig> GetTimelineLaneCanvasConfigs(IVoiceSynthesisPartPropertyContext context)
     {
-        var map = new OrderedMap<PropertyKey, TimelineCanvasConfig>();
+        var map = new OrderedMap<PropertyKey, TimelineLaneCanvasConfig>();
         if (context.Parts.Count == 0 || Resolve(context.Parts[0].VoiceId, context.Parts[0].PartProperties) is not { } pc)
             return map;
         var part = context.Parts[0];
@@ -146,12 +146,12 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
         return map;
     }
 
-    static void AddRetakeCanvas(OrderedMap<PropertyKey, TimelineCanvasConfig> map, PartContext pc, IVoiceSynthesisPartView part)
+    static void AddRetakeCanvas(OrderedMap<PropertyKey, TimelineLaneCanvasConfig> map, PartContext pc, IVoiceSynthesisPartView part)
     {
         var rows = DiffSingerDeclarations.RetakeRows(pc.Resolved);
         if (!rows.Any(r => r))
             return;
-        var stored = part.TimelineCanvases.TryGetValue(RetakeCanvas.Id, out var value) ? RetakeCanvas.Read(value) : null;
+        var stored = part.TimelineLaneCanvases.TryGetValue(RetakeCanvas.Id, out var value) ? RetakeCanvas.Read(value) : null;
         // 音符按宿主显示的样子截：人声"后盖前"，止点不越过下一个音符的起点。
         var sorted = part.Notes.OrderBy(n => n.StartTime).ToList();
         var notes = sorted.Select((n, i) => new RetakeCanvas.Block(n.StartTime,
@@ -182,13 +182,13 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
         return new RetakeCanvas.LegacySeeds(start, step, evaluator.Evaluate(positions).Select(DiffSingerDeclarations.SeedFromCurve).ToArray());
     }
 
-    static void AddSpeakerMixCanvas(OrderedMap<PropertyKey, TimelineCanvasConfig> map, PartContext pc, IVoiceSynthesisPartView part)
+    static void AddSpeakerMixCanvas(OrderedMap<PropertyKey, TimelineLaneCanvasConfig> map, PartContext pc, IVoiceSynthesisPartView part)
     {
         var set = SpeakerSet.Compute(pc.Resolved);
         var candidates = DiffSingerDeclarations.MixCandidates(set).ToList();
         if (candidates.Count == 0)
             return;
-        var stored = part.TimelineCanvases.TryGetValue(SpeakerMixCanvas.Id, out var value) ? SpeakerMixCanvas.Read(value) : null;
+        var stored = part.TimelineLaneCanvases.TryGetValue(SpeakerMixCanvas.Id, out var value) ? SpeakerMixCanvas.Read(value) : null;
         var initial = DiffSingerDeclarations.LegacyMixSelection(part.PartProperties).Where(s => candidates.Any(c => c.Suffix == s)).ToList();
         var legacy = new List<(string Suffix, SampledCurve Curve)>();
         if (stored == null && part.Notes.Count > 0)

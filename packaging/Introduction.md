@@ -149,7 +149,7 @@ When more than one singer is exposed, the parameter panel has a **Speaker mix** 
 - While it is open together with other canvases but not the active one, it only shows its bands and lines and can't be
   edited.
 
-The value lives in the part's timeline canvas `speaker_mix_stack`:
+The value lives in the part's timeline lane canvas `speaker_mix_stack`:
 `{"speakers": ["Rin", "Len"], "columns": [[tick, 0.2, 0.1], ...]}` — `speakers` bottom to top, each column = a tick
 within the part plus each layer's weight (summing to at most 1).
 
@@ -179,7 +179,7 @@ When the model declares `retake` (§5), the parameter panel has a **Retake** can
 A take number always synthesizes to the same result, including after closing and reopening the project; where two
 segments meet, only a few frames around the boundary are affected.
 
-The value lives in the part's timeline canvas `retake`:
+The value lives in the part's timeline lane canvas `retake`:
 `{"pitch": [[start, end, seed, history...], ...], "variance": [...], "acoustic": [...]}` — start / end are ticks
 within the part, seed is a 32-bit integer (0 = original), history lists the takes recorded for that segment.
 

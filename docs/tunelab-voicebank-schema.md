@@ -207,7 +207,7 @@ retake 能力取决于模型 ONNX 是否用 fork 版重导出（把初始噪声�
 
 **因此：retake 三位纯由作者声明，默认 `false`。** 探测顶多作为合成时的**静默兜底**（声明 true 但模型实际无 `noise` 输入 → 该次合成按无 retake 处理，不写任何东西）。作者声明错了是作者责任。
 
-声明位与重录画布（part 级时间轴画布 `retake`，见 [RetakeCanvas.cs](../RetakeCanvas.cs)）的行一一对应；三位全 false 时不声明这块画布：
+声明位与重录画布（part 级时间轴 lane 画布 `retake`，见 [RetakeCanvas.cs](../RetakeCanvas.cs)）的行一一对应；三位全 false 时不声明这块画布：
 
 | 声明位 | 重录画布的行 | 画布值里的键 | 1.0 的种子曲线（只读兼容） |
 |---|---|---|---|

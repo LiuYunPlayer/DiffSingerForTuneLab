@@ -113,8 +113,10 @@ public static class DiffSingerDeclarations
     //       中性线两侧斜率相等（48）、过线无顿挫（仅二阶导跳变）。
     //     预测 < −72dB 的帧（本就近静音）下行中段轻微下越 −96，由合成期 clamp 兜住。详见 schema 文档 §14.2。
     // 参数配色按色相环排开（相邻至少 ~20°，标签栏里一眼分得开），加新参数先挑空档：
-    //   0° 重录 #E57373 · 26° 性别 · 50° 说话人混合 #E5C873 · 78° 发声 · 120° 音区偏移 · 161° 气声 ·
-    //   187° 音素混合 #4DD0E1 · 205° 语速 · 230° 口型 #738AE5 · 266° 张力 · 300° 表现力 · 334° 能量。
+    //   0° 重录 #EF5350 · 26° 性别 · 45° 说话人混合 #FFCA28 · 78° 发声 · 120° 音区偏移 · 161° 气声 ·
+    //   174° 音素混合 #26A69A · 205° 语速 · 231° 口型 #5C6BC0 · 266° 张力 · 300° 表现力 · 334° 能量。
+    //   曲线多用宿主同族的柔和色（S≈0.5、V≈0.9）；新增的三块画布与口型取 Material 400 常见色——
+    //   更饱和，与宿主自带的音高 / 音量 / 颤音包络同色相时仍分得开，也避开夹在两原色之间的发灰色相。
     // 配色：偏差轨与回显轨用 Color（与本轨历来配色一致），实参轨用同色系提亮的 ActualColor——
     //   同一参数一眼可辨为一家，细线又能压在半透明回显面积上看清。
     public static readonly VarianceSpec[] Variances =
@@ -147,7 +149,7 @@ public static class DiffSingerDeclarations
     public static List<int> LegacySeedTracks(PartContext pc, IVoiceSynthesisPartView part)
     {
         var rows = RetakeRows(pc.Resolved);
-        var value = part.TimelineCanvases.TryGetValue(RetakeCanvas.Id, out var v) ? RetakeCanvas.Read(v) : null;
+        var value = part.TimelineLaneCanvases.TryGetValue(RetakeCanvas.Id, out var v) ? RetakeCanvas.Read(v) : null;
         return Enumerable.Range(0, 3)
             .Where(r => rows[r] && part.Automations.ContainsKey(SeedKeys[r]) && value?.IsLegacyCleared(r) != true).ToList();
     }
@@ -188,7 +190,7 @@ public static class DiffSingerDeclarations
             map.Add((KeySpeed, L.Tr("Speed")), Continuous("#73B5E5", SpeedBaseline, SpeedMin, SpeedMax));
         if (config.UseShiftMouthOpeningEmbed)
             map.Add((KeyMouthOpening, L.Tr("Mouth opening")),
-                Continuous("#738AE5", MouthOpeningBaseline, MouthOpeningMin, MouthOpeningMax));   // 蓝（230°）：让开张力 / 表现力的紫
+                Continuous("#5C6BC0", MouthOpeningBaseline, MouthOpeningMin, MouthOpeningMax));   // 靛蓝（Material Indigo 400）：让开张力 / 表现力的紫
         // 表现力（pitch 模型 expr 口，dspitch use_expr 声明）；音区偏移（宿主 f0 技巧，仅 pitch_controllable 声码器可行）。
         if (config.UseExpr)
             map.Add((KeyExpressiveness, L.Tr("Expressiveness")), Continuous("#E573E5", ExpressivenessBaseline, ExpressivenessMin, ExpressivenessMax));
@@ -242,7 +244,7 @@ public static class DiffSingerDeclarations
     // 还要照旧声明的 1.0 mix 轨：叠层画布没设过（或值形状不对）时，1.0 已选、轨上有内容的那些；画布一设就没有了。
     public static List<string> LegacyMixTracks(IVoiceSynthesisPartView part)
     {
-        if (part.TimelineCanvases.TryGetValue(SpeakerMixCanvas.Id, out var value) && SpeakerMixCanvas.Read(value) != null)
+        if (part.TimelineLaneCanvases.TryGetValue(SpeakerMixCanvas.Id, out var value) && SpeakerMixCanvas.Read(value) != null)
             return [];
         return LegacyMixSelection(part.PartProperties).Where(s => part.Automations.ContainsKey(KeyMixPrefix + s)).ToList();
     }
@@ -309,7 +311,7 @@ public static class DiffSingerDeclarations
     // per-phoneme 面板：多语言时暴露 per-phoneme 语言覆盖（默认空 = 跟随 note）；能力声库暴露音素混合叠层画布 mix
     //   （声明时现建，带本音素的值与装饰，见引擎 GetPhonemePropertyConfigs；null = 不暴露）。
     //   画布在钢琴窗下方的参数面板里逐音素编辑，侧栏里宿主只显示「字段名 + 摘要 + 编辑按钮」；改它宿主自动钉死该 note。
-    public static ObjectConfig BuildPhonemeConfig(PartContext pc, CanvasLaneConfig? mix)
+    public static ObjectConfig BuildPhonemeConfig(PartContext pc, TimelineCanvasConfig? mix)
     {
         var props = new OrderedMap<PropertyKey, IControllerConfig>();
         if (HasLanguageChoice(pc))

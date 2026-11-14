@@ -9,7 +9,7 @@ using Range = TuneLab.Foundation.Range;
 
 namespace DiffSingerForTuneLab;
 
-// 说话人混合叠层画布（part 级时间轴画布 TimelineCanvasConfig，铺满参数面板）：层 = 混入的音色（suffix），位置 = 局部 tick，
+// 说话人混合叠层画布（part 级时间轴 lane 画布 TimelineLaneCanvasConfig，铺满参数面板）：层 = 混入的音色（suffix），位置 = 局部 tick，
 //   原成分 = 原音色。画与操作见 MixStackCanvas；「+」从候选音色里挑一个。
 // 没设过（Null）时 = 1.0 的数据当默认值：层 = 1.0 part 属性 speaker_mix 所选，曲线 = 1.0 的 mix:<suffix> 曲线换算来的列
 //   （旧曲线是 Hermite 插值、各自的点，只能按帧采样、规整后简化成共享列，偏差 ≤ LegacyTolerance）。合成此时仍按旧曲线（精确）；
@@ -30,8 +30,8 @@ public static class SpeakerMixCanvas
         IReadOnlyList<(string Suffix, SampledCurve Curve)> Legacy);
 
     // 标签栏颜色：金（50°；参数配色见 DiffSingerDeclarations 的色相表）。
-    public static TimelineCanvasConfig CreateConfig(Decor decor)
-        => TimelineCanvasConfig.Create(host => new Canvas(host, decor)).WithColor("#E5C873");
+    public static TimelineLaneCanvasConfig CreateConfig(Decor decor)
+        => TimelineLaneCanvasConfig.Create(host => new Canvas(host, decor)).WithColor("#FFCA28");
 
     // —— 值 ——
     //   {"speakers": ["A", "B"], "columns": [[tick, wA, wB], ...]}：speakers 自下而上；每列 = 局部 tick + 各层厚度（列的读写见 MixStackCodec）。
@@ -53,7 +53,7 @@ public static class SpeakerMixCanvas
 
     sealed class Canvas : MixStackCanvas<string>
     {
-        public Canvas(ITimelineCanvasHost host, Decor decor) : base(host)
+        public Canvas(ITimelineLaneCanvasHost host, Decor decor) : base(host)
         {
             mHost = host;
             mDecor = decor;
@@ -148,7 +148,7 @@ public static class SpeakerMixCanvas
             return -1;
         }
 
-        readonly ITimelineCanvasHost mHost;
+        readonly ITimelineLaneCanvasHost mHost;
         readonly Decor mDecor;
         readonly Dictionary<string, string> mNames = [];
         readonly Dictionary<string, Color> mColors = [];

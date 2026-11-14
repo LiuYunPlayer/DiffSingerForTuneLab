@@ -19,7 +19,7 @@ public sealed record RetakeValue(IReadOnlyList<RetakeSpan>[] Rows, bool[]? Legac
     public bool IsLegacyCleared(int row) => LegacyCleared is { } c && row < c.Length && c[row];
 }
 
-// 重摇画布（part 级时间轴画布 TimelineCanvasConfig，铺满参数面板）：一块画布、最上面一条音素块，下面三行（声库声明了哪类 retake 就有哪行）。
+// 重录画布（part 级时间轴 lane 画布 TimelineLaneCanvasConfig，铺满参数面板）：一块画布、最上面一条音素块，下面三行（声库声明了哪类 retake 就有哪行）。
 //   值 = 每行一组 [起, 止, seed, 历史…] 段（局部 tick），段外 0 = 原 take。合成按帧取 seed：seed 相同结果就相同，换了 seed 的那段重摇，
 //   交界只影响交界处几帧——所以"整条换 5、中间换 7"= 中间相对 5 重摇、其余仍是 5 的结果。
 // 选区 = 一组时间区间（各行共用）× 选中的行：
@@ -62,8 +62,8 @@ public static class RetakeCanvas
     public static readonly ConcurrentDictionary<string, IReadOnlyList<Block>> Timelines = new();
 
     // 标签栏颜色：红（0°，录音的 REC 红点）。
-    public static TimelineCanvasConfig CreateConfig(Decor decor)
-        => TimelineCanvasConfig.Create(host => new Canvas(host, decor)).WithColor("#E57373");
+    public static TimelineLaneCanvasConfig CreateConfig(Decor decor)
+        => TimelineLaneCanvasConfig.Create(host => new Canvas(host, decor)).WithColor("#EF5350");
 
     // —— 值 ——
     //   {"pitch": [[start, end, seed, 历史...], ...], "variance": [...], "acoustic": [...]}：局部 tick；seed 非负整数（0 = 原 take：
@@ -187,7 +187,7 @@ public static class RetakeCanvas
         static readonly CanvasBrush OriginalBrush = CanvasBrush.Solid(Color.FromArgb(255, 36, 36, 40));
         static readonly CanvasBrush LegacyBrush = CanvasBrush.Solid(White.WithAlpha(34));
 
-        public Canvas(ITimelineCanvasHost host, Decor decor)
+        public Canvas(ITimelineLaneCanvasHost host, Decor decor)
         {
             mHost = host;
             mDecor = decor;
@@ -1099,7 +1099,7 @@ public static class RetakeCanvas
             return mLegacyRegions[row];
         }
 
-        readonly ITimelineCanvasHost mHost;
+        readonly ITimelineLaneCanvasHost mHost;
         readonly Decor mDecor;
         readonly int[] mRows;              // 有的那几类（RetakeRow 下标），自上而下
         readonly Selection mSelection;     // 按 part 共享（见 sSelections）

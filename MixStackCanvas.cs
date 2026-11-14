@@ -7,7 +7,7 @@ using TuneLab.SDK;
 
 namespace DiffSingerForTuneLab;
 
-// 混合叠层画布的共用部分（值模型见 MixStack）：说话人混合（part 级时间轴画布）与音素混合（音素级画布 lane）各自派生，
+// 混合叠层画布的共用部分（值模型见 MixStack）：说话人混合（part 级时间轴 lane 画布）与音素混合（音素级时间轴画布）各自派生，
 //   只交代自己的横轴（位置 ↔ x）、层的名字与颜色、加层的方式和提交方式；画、命中、拖动、图例都在这里。
 //
 // 看法：每个混入的成分一层、自下而上叠放，某一时刻一层的厚度 = 它的权重；最上面剩下的空间是原成分。
@@ -129,7 +129,7 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
         var stack = Stack;
         int n = stack.Layers.Count;
 
-        // 叠在别的画布下面（IsBackground）时只画各层和点：网格、原成分的底色会把整块盖住。
+        // 叠在别的画布下面（IsBackground）时只画各层的色带与线（点不画）：网格、原成分的底色会把整块盖住。
         bool front = !Host.IsBackground;
         if (front)
         {

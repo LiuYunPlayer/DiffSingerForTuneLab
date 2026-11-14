@@ -259,7 +259,7 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         for (int f = 0; f < nFrames; f++) frameTimes[f] = renderStart + (f + 0.5) * frameSec;
         //   说话人混合叠层画布设过值时以它为准（各层权重已规整、和 ≤ 1，余量归原音色），旧的 mix:<suffix> 曲线不再参与。
         var mixTracks = new List<(string Suffix, double[] Sampled)>();
-        if (snapshot.TimelineCanvases.TryGetValue(SpeakerMixCanvas.Id, out var stackCanvas) && SpeakerMixCanvas.Read(stackCanvas.Value) is { } stack)
+        if (snapshot.TimelineLaneCanvases.TryGetValue(SpeakerMixCanvas.Id, out var stackCanvas) && SpeakerMixCanvas.Read(stackCanvas.Value) is { } stack)
         {
             var frameTicks = stackCanvas.TimeConverter.ToTicks(frameTimes);
             var weights = frameTicks.Select(stack.WeightsAt).ToArray();
@@ -279,7 +279,7 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         //   底子 = 1.0 的种子曲线（只传值的空壳轨，[0,1] 放大到 uint32），没有就是全 0（= 原 take）；
         //   段（按帧中心的局部 tick 取）覆盖的帧用段的 seed（含显式 0 = 盖住底子回到原 take），其余帧用底子。
         //   seed 相同的帧结果相同；seed≠0 ⇒ 该帧重摇（retake mask 命门，三域同语义）。
-        var retakeValue = snapshot.TimelineCanvases.TryGetValue(RetakeCanvas.Id, out var retakeCanvas) ? RetakeCanvas.Read(retakeCanvas.Value) : null;
+        var retakeValue = snapshot.TimelineLaneCanvases.TryGetValue(RetakeCanvas.Id, out var retakeCanvas) ? RetakeCanvas.Read(retakeCanvas.Value) : null;
         var retakeTicks = retakeValue != null ? retakeCanvas!.TimeConverter.ToTicks(frameTimes) : null;
         uint[] SampleSeeds(RetakeRow row)
         {
@@ -983,10 +983,10 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
                 mSubscriptions.Remove(key);
             }
 
-        // 时间轴画布（说话人混合叠层、重摇）：同样只订宿主当前声明了的（声库没有对应能力时不声明）。
-        foreach (var id in TimelineCanvasIds)
+        // 时间轴 lane 画布（说话人混合叠层、重录）：同样只订宿主当前声明了的（声库没有对应能力时不声明）。
+        foreach (var id in TimelineLaneCanvasIds)
         {
-            var live = mContext.TimelineCanvases.TryGetValue(id, out var canvas) ? canvas : null;
+            var live = mContext.TimelineLaneCanvases.TryGetValue(id, out var canvas) ? canvas : null;
             mCanvasSubscriptions.TryGetValue(id, out var current);
             if (ReferenceEquals(live, current))
                 continue;
@@ -999,8 +999,8 @@ public sealed class DiffSingerSynthesisSession : IVoiceSynthesisSession
         }
     }
 
-    static readonly string[] TimelineCanvasIds = [SpeakerMixCanvas.Id, RetakeCanvas.Id];
-    readonly Dictionary<string, ISynthesisTimelineCanvas> mCanvasSubscriptions = [];
+    static readonly string[] TimelineLaneCanvasIds = [SpeakerMixCanvas.Id, RetakeCanvas.Id];
+    readonly Dictionary<string, ISynthesisTimelineLaneCanvas> mCanvasSubscriptions = [];
 
     void OnCommitted()
     {

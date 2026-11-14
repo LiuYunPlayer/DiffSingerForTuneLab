@@ -7,7 +7,7 @@ using TuneLab.SDK;
 
 namespace DiffSingerForTuneLab;
 
-// 音素混合叠层画布（画布 lane CanvasLaneConfig：钢琴窗下方的参数面板里每个音素一块；侧栏里宿主只显示摘要 + 编辑按钮）：
+// 音素混合叠层画布（音素级时间轴画布 TimelineCanvasConfig：钢琴窗下方的参数面板里每个音素一块；侧栏里宿主只显示摘要 + 编辑按钮）：
 //   层 = 目标音素（可带语言），位置 = 音素内相对位置 0..1，原成分 = 本音素。画与操作见 MixStackCanvas；
 //   「+」弹出文本框输入目标音素（裸符号），单击层的名字可改目标音素、选语言（多语言库）。
 //   横轴：整块就是音素的显示时间段（XToSecond(0)..XToSecond(Width)），位置 = 秒在这段里的比例——与合成按帧比例取值同一口径；
@@ -28,15 +28,15 @@ public static class PhonemeMixCanvas
     public sealed record Decor(string? Symbol, IReadOnlyList<(string Id, string Display)>? Languages, Legacy? Legacy);
 
     // 第一个颜色同时是标签栏颜色（青，187°；参数配色见 DiffSingerDeclarations 的色相表），其余按色相错开。
-    static readonly string[] Palette = { "#4DD0E1", "#64B5F6", "#81C784", "#FFB74D", "#F06292", "#BA68C8", "#DCE775", "#9575CD" };
+    static readonly string[] Palette = { "#26A69A", "#64B5F6", "#81C784", "#FFB74D", "#F06292", "#BA68C8", "#DCE775", "#9575CD" };
 
     // 每次声明现建（工厂很便宜）。values = 各选中音素存的值（null = 没存）。摘要（侧栏那一行）在这里按值算好；
     //   画布本身只在参数面板里、永远只对应一个音素，所以只有侧栏多选时才会有多个值。
-    public static CanvasLaneConfig CreateConfig(Decor decor, IReadOnlyList<MixStack<MixTarget>?> values)
+    public static TimelineCanvasConfig CreateConfig(Decor decor, IReadOnlyList<MixStack<MixTarget>?> values)
     {
         var common = Common(values, out bool mixed);
         // 标签栏按钮 / 焦点圆点用最上面一层的颜色（调色板第一个），与画布里最显眼的那层对上。
-        return CanvasLaneConfig.Create(host => new Canvas(host, decor, common))
+        return TimelineCanvasConfig.Create(host => new Canvas(host, decor, common))
             .WithColor(Palette[0])
             .WithSummary(Summary(decor, common, mixed));
     }
@@ -77,7 +77,7 @@ public static class PhonemeMixCanvas
         const string TargetCommand = "target";
         const string LanguageCommand = "lang:";
 
-        public Canvas(ICanvasLaneHost host, Decor decor, MixStack<MixTarget>? value) : base(host)
+        public Canvas(ITimelineCanvasHost host, Decor decor, MixStack<MixTarget>? value) : base(host)
         {
             mHost = host;
             mDecor = decor;
@@ -188,7 +188,7 @@ public static class PhonemeMixCanvas
             return mConverted;
         }
 
-        readonly ICanvasLaneHost mHost;
+        readonly ITimelineCanvasHost mHost;
         readonly Decor mDecor;
         readonly MixStack<MixTarget>? mValue;
         MixStack<MixTarget>? mConverted;

@@ -139,7 +139,7 @@ MyModel\
   右键点中点删掉这一列；按住右键横着划过，划过的列都删掉（往回划不会复原，松手才生效，Esc 取消）。
 - 和别的画布一起开着、但当前激活的不是它时，只显示色带和线，不能编辑。
 
-值存在 part 的时间轴画布 `speaker_mix_stack` 里：`{"speakers": ["Rin", "Len"], "columns": [[tick, 0.2, 0.1], ...]}`，
+值存在 part 的时间轴 lane 画布 `speaker_mix_stack` 里：`{"speakers": ["Rin", "Len"], "columns": [[tick, 0.2, 0.1], ...]}`，
 `speakers` 自下而上，每列 = part 内 tick + 各层权重（和不超过 1）。
 
 1.0 的工程（`speaker_mix` 选歌手 + 每人一条 `mix:<歌手>` 曲线）照样生效：画布没动过时，听到的仍是原来的混合，画布上显示的是由旧曲线换算来的叠层
@@ -159,7 +159,7 @@ MyModel\
 
 同一个 take 编号在什么时候合成都是同一个结果，关掉重开工程也不变；相邻两段的交界只影响交界附近几帧。
 
-值存在 part 的时间轴画布 `retake` 里：`{"pitch": [[start, end, seed, 历史...], ...], "variance": [...], "acoustic": [...]}`，
+值存在 part 的时间轴 lane 画布 `retake` 里：`{"pitch": [[start, end, seed, 历史...], ...], "variance": [...], "acoustic": [...]}`，
 start / end 是 part 内 tick，seed 是 32 位整数（0 = 原版），历史是这一段录过的版本。
 
 1.0 的工程（三条「音高 / 参数 / 音色种子」曲线）照样生效：旧曲线一直当底子，画布上的段盖在它上面，没盖到的地方声音不变。
