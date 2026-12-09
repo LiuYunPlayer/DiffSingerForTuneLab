@@ -324,6 +324,11 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
                 (KeyCacheMaxSizeMb, L.Tr("Cache size limit (MB, 0 = unlimited)")),
                 SliderConfig.Integer(4096, 0, 102400)
             },
+            {
+                // 混合画布（说话人混合、音素混合）进来时的工具；面板里切换只在本次运行有效、不改这里（见 CanvasTools）。
+                (CanvasTools.SettingDefaultTool, L.Tr("Default mix canvas tool")),
+                ComboBoxConfig.Create(CanvasTools.Items).WithDefault(CanvasTools.ItemOf(CanvasTools.BuiltInDefault))
+            },
         };
         return ObjectConfig.Create(properties);
     }
@@ -342,6 +347,7 @@ public sealed class DiffSingerVoiceEngine : IVoiceSynthesisEngine, IExtensionSet
     public void ApplySettings(PropertyObject settings)
     {
         mSettings = settings;
+        CanvasTools.Default = CanvasTools.Parse(settings.GetString(CanvasTools.SettingDefaultTool, CanvasTools.ValueOf(CanvasTools.BuiltInDefault)), CanvasTools.BuiltInDefault);
         Rescan();
     }
 

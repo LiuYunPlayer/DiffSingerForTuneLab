@@ -198,7 +198,7 @@ public static class RetakeCanvas
         }
 
         ICanvasTimeAxis Axis => mHost.TimeAxis;
-        RetakeValue Current => mDraft ?? mDecor.Stored ?? EmptyValue;
+        RetakeValue Current => mCommitted ?? mDecor.Stored ?? EmptyValue;
         static readonly RetakeValue EmptyValue = new([[], [], []]);
         bool ShowsPhonemes => mDecor.Phonemes.Count > 0;
 
@@ -1066,10 +1066,9 @@ public static class RetakeCanvas
         {
             if (changed.Count == 0)
                 return;
-            mDraft = next;
-            mHost.SetValue(Write(next));
-            // 底子（旧曲线）不随画布变，只有改了的这几段声音会变。
-            mHost.CommitValue(RetakeSpans.Union(changed).Select(i => new Range(i.Start, i.End)).ToList());
+            // 底子（旧曲线）不随画布变，只有改了的这几段声音会变。被拒（实例已作废 / 别处有编辑在进行）就保留原值。
+            if (mHost.CommitValue(Write(next), RetakeSpans.Union(changed).Select(i => new Range(i.Start, i.End)).ToList()))
+                mCommitted = next;
             mHost.Invalidate();
         }
 
@@ -1103,7 +1102,7 @@ public static class RetakeCanvas
         readonly Decor mDecor;
         readonly int[] mRows;              // 有的那几类（RetakeRow 下标），自上而下
         readonly Selection mSelection;     // 按 part 共享（见 sSelections）
-        RetakeValue? mDraft;
+        RetakeValue? mCommitted;
         List<(double Start, double End)>[]? mLegacyRegions;
         ITimeConverter? mLegacyBy;
         List<(double Start, double End, string Label)>? mBlocks;

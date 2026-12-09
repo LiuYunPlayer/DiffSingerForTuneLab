@@ -70,13 +70,14 @@ public static class SpeakerMixCanvas
             catch (Exception) { return Fallback; }
         }
 
-        protected override ICanvasTimeAxis Axis => mHost.TimeAxis;
+        ICanvasTimeAxis Axis => mHost.TimeAxis;
         protected override MixStack<string> Committed => mDecor.Stored ?? Converted();
         protected override bool WasSet => mDecor.Stored != null;
         protected override PropertyValue Write(MixStack<string> stack) => SpeakerMixCanvas.Write(stack);
         protected override double X(double pos) => Axis.TickToX(pos);
         protected override double PosAt(double x) => Axis.XToTick(x);
         protected override bool AxisIsLinear => true;   // 钢琴窗横轴是 tick 轴
+        protected override CanvasToolScope? ToolScope => CanvasToolScope.SpeakerMix;
         protected override double MinGap => 1;
         protected override string OriginalName => mDecor.OriginalName;
         protected override string LayerName(string layer) => mNames.TryGetValue(layer, out var name) ? name : layer;
@@ -84,13 +85,10 @@ public static class SpeakerMixCanvas
         protected override string EmptyHint => L.Tr("Click + to mix in another voice");
 
         // 提交：报会变的那段 tick；没设过（这次从旧数据切到画布，整条的声音都变）或外延到无穷时报整条。
-        protected override void Commit((double Start, double End)? span)
-        {
-            if (WasSet && span is { } s)
-                mHost.CommitValue([new Range(s.Start, s.End)]);
-            else
-                mHost.CommitValue();
-        }
+        protected override bool CommitValue(PropertyValue value, (double Start, double End)? span)
+            => WasSet && span is { } s
+                ? mHost.CommitValue(value, [new Range(s.Start, s.End)])
+                : mHost.CommitValue(value);
 
         IEnumerable<(string Suffix, string Display, string Color)> Candidates(MixStack<string> stack)
             => mDecor.Candidates.Where(c => !stack.Layers.Contains(c.Suffix));

@@ -14,7 +14,7 @@ namespace DiffSingerForTuneLab;
 //   x ↔ 秒经宿主换算（速度变化处不均匀），所以逐几个像素取一次。值形状见 PhonemeMixStore。
 // 没设过时 = 1.0 的数据当默认值：层 = 1.0 各槽里设了目标的那些（按槽号自下而上），曲线 = part 曲线「音素混合 k」在本音素内的值
 //   （各槽逐帧规整后简化成列，偏差 ≤ LegacyTolerance）。合成此时仍按 1.0 数据（精确）；第一次编辑就整个写进新值。
-// 宿主约定：值在声明时给（不读回），草稿自己记；值一变宿主作废实例、按新声明重建。
+// 宿主约定：值在声明时给（不读回），编辑中的值自己持有、结束时一次提交；值一变宿主作废实例、按新声明重建。
 public static class PhonemeMixCanvas
 {
     const double LegacyTolerance = 0.005;
@@ -84,7 +84,7 @@ public static class PhonemeMixCanvas
             mValue = value;
         }
 
-        protected override ICanvasTimeAxis Axis => mHost.TimeAxis;
+        ICanvasTimeAxis Axis => mHost.TimeAxis;
         protected override MixStack<MixTarget> Committed => mValue ?? Converted();
         protected override bool WasSet => mValue != null;
         protected override PropertyValue Write(MixStack<MixTarget> stack) => PhonemeMixStore.Write(stack);
@@ -101,6 +101,7 @@ public static class PhonemeMixCanvas
 
         protected override double MinGap => 0.001;
         protected override (double Min, double Max) PosRange => (0, 1);
+        protected override CanvasToolScope? ToolScope => CanvasToolScope.PhonemeMix;
         protected override string OriginalName => mDecor.Symbol is { Length: > 0 } symbol ? symbol : L.Tr("Original phoneme");
 
         protected override string LayerName(MixTarget layer)
@@ -118,7 +119,7 @@ public static class PhonemeMixCanvas
             => layer.Target.Length > 0 ? Color.FromHex(Palette[(Stack.Layers.Count - 1 - index) % Palette.Length]) : Fallback;
 
         protected override string EmptyHint => L.Tr("Click + to add a target phoneme");
-        protected override void Commit((double Start, double End)? span) => mHost.CommitValue();
+        protected override bool CommitValue(PropertyValue value, (double Start, double End)? span) => mHost.CommitValue(value);
         protected override bool CanAdd(MixStack<MixTarget> stack) => true;
 
         protected override async Task<MixTarget?> PickNewLayer(Rect anchor, MixStack<MixTarget> stack)
