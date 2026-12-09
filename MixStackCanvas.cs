@@ -269,12 +269,17 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
         double left = Math.Max(0, from) + Pad, x = left, y = Pad;
         double right = Math.Min(to, Host.Width);
         // 窄到连收起的按钮都放不下（看得见的宽度不够一个按钮）：不画图例，看得见的这一条本身就是入口——
-        //   单击它（没按在分界线上）弹出收起图例的那个菜单。固定一列（音素混合）整根柱子都算；时间轴画布只算图例那一行，
-        //   免得抢掉双击加列。
+        //   单击它（没按在分界线上）弹出收起图例的那个菜单。只算图例那一行：下面的曲线区照常按最近的线拖
+        //   （固定一列曾经整根柱子都算入口，窄音素上点哪儿都弹菜单、拖不了线）；时间轴画布同理，也免得抢掉双击加列。
+        //   矮到没有图例行时（固定一列）整根柱子仍算入口，否则菜单无处可开。
         if (right - left - Pad < LegendH + 4)
         {
+            double top = FixedColumn ? 0 : Pad;
+            double bottom = !FixedColumn ? Pad + LegendH
+                : Host.Height < LegendMinHeight ? Host.Height
+                : CurveTop;
             if (right > Math.Max(0, from))
-                mTinyArea = Rect.FromLTRB(Math.Max(0, from), FixedColumn ? 0 : Pad, right, FixedColumn ? Host.Height : Pad + LegendH);
+                mTinyArea = Rect.FromLTRB(Math.Max(0, from), top, right, bottom);
             return Math.Max(0, from);
         }
         double Width(string text, bool removable) => 10 + 6 + d.MeasureText(text, ChipStyle).Width + 10 + (removable ? 14 : 0);
@@ -384,8 +389,8 @@ public abstract class MixStackCanvas<T> : ICanvasControl where T : class
             if (stack.Columns.Count == 0 || p.Y < CurveTop - HitRadius || p.Y > CurveBottom + HitRadius)
                 return null;
             // 不限距离：曲线区里任何一处都归离它最近的那条线（按下即移到指针处，见 OnMouseDown）。
-            //   例外：窄到收起图例时（mTinyArea），离线远的地方要留给「点开菜单」，仍按抓取半径算。
-            double radius = mTinyArea != null ? HitRadius : double.MaxValue;
+            //   例外：落在窄列的菜单入口（mTinyArea）里时，离线远的地方要留给「点开菜单」，仍按抓取半径算。
+            double radius = mTinyArea is { } tiny && tiny.Contains(p) ? HitRadius : double.MaxValue;
             var group = NearestGroup(MixStack.Boundaries(MixStack.Pad(stack.Columns[0].Weights, n)), p.Y, radius);
             return group is { } g ? (0, g.Lo, g.Hi) : null;
         }
